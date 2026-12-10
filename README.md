@@ -1,6 +1,6 @@
 # Storytime
 
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/omer182)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/riothefirst)
 
 An AI bedtime-story app. Pick a cast - a character, a place, a mood, and optionally an object - choose how long the story should be, and an LLM writes a short, personalized Hebrew story around them. Optionally, it also paints three storybook illustrations to go with it.
 
