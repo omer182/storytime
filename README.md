@@ -48,7 +48,7 @@ System tests drive the real backend over HTTP with a mocked LLM provider - no AP
 
 ## Deploying
 
-Runs as a single Docker container - SQLite is an embedded file, not a separate database service, so there's nothing else to stand up. Every push to `main`/`master` builds and publishes the image to **GHCR** via [.github/workflows/docker-build.yml](.github/workflows/docker-build.yml), tagged `latest`: `ghcr.io/<owner>/<repo>:latest`.
+Runs as a single Docker container - SQLite is an embedded file, not a separate database service, so there's nothing else to stand up. Every push to `main`/`master` builds and publishes the image to **GHCR** via [.github/workflows/ci.yml](.github/workflows/ci.yml), tagged `latest`; pushing a `v*` tag also publishes a versioned image and a GitHub release: `ghcr.io/<owner>/<repo>:latest`.
 
 ### Docker Compose (local or any Docker host)
 
