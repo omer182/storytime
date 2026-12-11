@@ -1,0 +1,24 @@
+# Test, build the image, and on a v* tag publish a release and announce it.
+# The pipeline itself is shared: https://github.com/omer182/.github/blob/main/.github/workflows/release.yml
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  ci:
+    uses: omer182/.github/.github/workflows/release.yml@main
+    permissions:
+      contents: write
+      packages: write
+    with:
+      node-version: '24'
+      dockerfile: server/Dockerfile
+      test-command: |
+        (cd server && npm ci && npm run build && npm test)
+        (cd ui && npm ci && npm run typecheck && npm run build)
+    secrets:
+      HS_RELEASE_SECRET: ${{ secrets.HS_RELEASE_SECRET }}
