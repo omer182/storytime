@@ -3,6 +3,7 @@ import path from 'path';
 import OpenAI, { toFile } from 'openai';
 import config from '../config';
 import logger from '../logger';
+import { modelLimits } from './openaiProvider';
 import { StoryFigureEntry } from '../types';
 
 let client: OpenAI | null = null;
@@ -12,60 +13,88 @@ function getClient(): OpenAI {
     if (!config.openaiApiKey) {
       throw new Error('OPENAI_API_KEY is not set');
     }
-    client = new OpenAI({ apiKey: config.openaiApiKey });
+    client = new OpenAI({ apiKey: config.openaiApiKey, maxRetries: 5 });
   }
   return client;
 }
 
-// repeated verbatim in every scene prompt so the 3 images read as one consistent picture book,
+// repeated verbatim in every scene prompt so the images read as one consistent picture book,
 // not 3 unrelated pieces of art
 const ART_STYLE =
   'Disney/Pixar-style 2D animated children\'s book illustration. Warm, whimsical, soft rounded ' +
   'shapes, gentle vibrant colors, expressive friendly character faces. Not photorealistic.';
 
-// only used if the scene writer skips its 4th line - see writeScenePrompts
+// only used if the scene writer leaves it out - see writeScenePrompts
 const GENERIC_FALLBACK_PROMPT =
   'A wide, peaceful establishing view of a warm, magical storybook landscape. No people, no ' +
   `animals, no characters of any kind - only the empty landscape and its scenery. ${ART_STYLE}`;
 
-const SCENE_SYSTEM_PROMPT = `You write image-generation prompts for a children's picture book, based on a story you are given.
+const SCENE_SYSTEM_PROMPT = `You are the art director of a children's picture book. You get the story (in Hebrew) split into numbered pages and the cast it was built from, and you write one image-generation prompt per requested page.
 
-You will receive the full story text (in Hebrew) and the list of characters/places/mood/objects it was built from.
+Answer with a JSON object only:
+{"cast": "...", "prompts": {"<page number>": "...", ...}, "fallback": "..."}
 
-Output exactly 4 lines, one prompt per line, no numbering, no blank lines, no extra commentary:
-1. A scene from the OPENING of the story.
-2. A scene from the MIDDLE of the story - a key moment where something happens.
-3. A scene from the ENDING of the story.
-4. A fallback used only if one of the first three can't be drawn: a wide establishing view of the story's main setting with NO characters in it - no people, no animals, no creatures of any kind, only the empty landscape and its scenery.
+- "cast": one English sentence per character in the story, fixing exactly how it looks: species, size, colors, notable features, outfit.
+- "prompts": exactly one prompt for each requested page number, showing the one moment on that page that is most fun to look at.
+- "fallback": used only if a page can't be drawn: a wide establishing view of the story's main setting with NO characters in it - no people, no animals, no creatures, only the empty scenery.
 
 Rules, all mandatory:
-- Every prompt must be written in English.
-- Only depict characters, creatures, and settings that literally appear in the given story and cast list. Never invent a new character (especially never add a human child or narrator who isn't in the story) and never omit a character who should be in that scene.
-- Never name a real-world franchise character (superhero, comic-book, or animation-studio characters) and never describe one recognizably. When the cast contains one, depict an ORIGINAL character in the same role instead: keep the archetype (a mighty green-skinned giant, a brave masked night-hero, a small woodland fawn) but change the signature look - different costume colors, different garments, no trademark emblem, mask shape, or silhouette. A reader must not be able to name the original character.
+- Every prompt must be written in English and stand on its own: the image model sees one prompt at a time and nothing else. Spell out each visible character's full look from the cast sheet in every prompt where it appears, in the same words, so it is recognizably the same character on every page.
+- Make the pages look different from each other: vary the camera (close-up, wide, from above, from behind), the poses and the part of the setting. Show the action and the faces.
+- Only depict characters, creatures, and settings that literally appear in the given story and cast list. Never invent a new character (especially never add a human child or narrator who isn't in the story) and never omit a character who should be on that page.
+- Never name a real-world franchise character (superhero, comic-book, video-game or animation-studio characters) and never describe one recognizably. When the cast contains one, depict an ORIGINAL character in the same role instead: keep the archetype (a mighty green-skinned giant, a brave masked night-hero, a small woodland fawn) but change the signature look - different costume colors, different garments, no trademark emblem, mask shape, or silhouette. A reader must not be able to name the original character.
 - A cast entry may come with a description after the colon. Where it does, it is authoritative for how that character or place actually looks: carry its concrete details into every prompt that shows it. A described place is a real, specific place - draw that room or that landscape with its own furniture, colors and light, never a generic stand-in.
-- Every time a character appears (in any of the 3 prompts), describe their concrete visual appearance the same way (species, coloring, notable features/outfit) so they look like the same character in all 3 images - don't just say "the lion", spell out what makes it recognizable.
+- An entry with a LOOK is drawn exactly like that LOOK, in those words - it is already an original design, so change nothing.
 - Absolutely no text, letters, words, numbers, speech bubbles, signs, or writing of any kind anywhere in the image.
 - Each prompt must end with exactly this style instruction, verbatim: "${ART_STYLE}"`;
 
+// the first page, drawn while the rest of the story is still being written
+export interface OpeningScene {
+  page: string;
+  // the prompt it is drawn from (null: none could be written), known well before the picture
+  prompt: Promise<string | null>;
+  image: Promise<string | null>;
+}
+
+export interface IllustrationRequest {
+  pages: string[];
+  figures: StoryFigureEntry[];
+  opening?: OpeningScene | null;
+  // called for every page as its picture is ready; null where it couldn't be drawn
+  onScene: (index: number, image: string | null) => void;
+}
+
 interface ScenePrompts {
-  scenes: string[];
+  // one per requested page; a page the writer skipped is null and gets the fallback view
+  scenes: (string | null)[];
   // characters-free view of the setting, in English like the rest - the last rung of generateImage
   fallback: string;
 }
 
+// `earlier` holds the prompts of pages already being drawn (by page index), so the same characters
+// keep the same look on the pages after them
 async function writeScenePrompts(
-  storyText: string,
-  figures: StoryFigureEntry[]
+  pages: string[],
+  pageIndexes: number[],
+  figures: StoryFigureEntry[],
+  earlier: Map<number, string> = new Map()
 ): Promise<ScenePrompts> {
   const castLines = figures
-    .map((f) => `- ${f.name} (${f.category})${f.description ? `: ${f.description}` : ''}`)
+    .map((f) => `- ${f.name} (${f.category})${f.description ? `: ${f.description}` : ''}${f.look ? ` LOOK: ${f.look}` : ''}`)
     .join('\n');
-  const userContent = `Cast:\n${castLines}\n\nStory:\n${storyText}`;
+  const story = pages.map((text, i) => `[page ${i + 1}]\n${text}`).join('\n\n');
+  const drawn = [...earlier].map(([i, prompt]) => `[page ${i + 1}] ${prompt}`).join('\n');
+  const userContent =
+    `Cast:\n${castLines}\n\n` +
+    `Story:\n${story}\n\n` +
+    (drawn && `Prompts of pages already drawn - describe the same characters in the same words, and vary the camera:\n${drawn}\n\n`) +
+    `Write prompts for pages: ${pageIndexes.map((i) => i + 1).join(', ')}`;
 
   const start = Date.now();
   const res = await getClient().chat.completions.create({
-    model: 'gpt-4o',
-    max_tokens: 700,
+    model: config.scenePromptModel,
+    ...modelLimits(config.scenePromptModel, 5000),
+    response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: SCENE_SYSTEM_PROMPT },
       { role: 'user', content: userContent },
@@ -73,20 +102,21 @@ async function writeScenePrompts(
   });
 
   const raw = res.choices[0]?.message?.content?.trim() || '';
-  const prompts = raw
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 4);
-
-  // the 4th line is a safety net, so a writer that returns only the 3 scenes is still usable
-  if (prompts.length < 3) {
-    logger.error({ raw, durationMs: Date.now() - start }, 'scene prompt writer returned an unexpected number of lines');
-    throw new Error(`expected 3 scene prompts, got ${prompts.length}`);
+  let parsed: { prompts?: Record<string, unknown>; fallback?: unknown };
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    logger.error({ raw, durationMs: Date.now() - start }, 'scene prompt writer returned invalid JSON');
+    throw new Error('scene prompt writer returned invalid JSON');
   }
-  const fallback = prompts[3] || GENERIC_FALLBACK_PROMPT;
-  logger.debug({ prompts, durationMs: Date.now() - start }, 'scene prompts written');
-  return { scenes: prompts.slice(0, 3), fallback };
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  const scenes = pageIndexes.map((i) => text(parsed.prompts?.[String(i + 1)]));
+  if (!scenes.some(Boolean)) throw new Error('scene prompt writer returned no prompts');
+  logger.debug({ scenes, durationMs: Date.now() - start }, 'scene prompts written');
+  return {
+    scenes,
+    fallback: text(parsed.fallback) || GENERIC_FALLBACK_PROMPT,
+  };
 }
 
 // The image API moderates the *generated image* as well as the prompt (moderation_stage:
@@ -184,8 +214,8 @@ Output only the rewritten prompt, on one line, with no commentary.`;
 
 async function debrandPrompt(prompt: string): Promise<string> {
   const res = await getClient().chat.completions.create({
-    model: 'gpt-4o',
-    max_tokens: 500,
+    model: config.scenePromptModel,
+    ...modelLimits(config.scenePromptModel, 500),
     messages: [
       { role: 'system', content: DEBRAND_SYSTEM_PROMPT },
       { role: 'user', content: prompt },
@@ -198,7 +228,7 @@ async function debrandPrompt(prompt: string): Promise<string> {
   return rewritten;
 }
 
-// Returns null rather than throwing: one blocked scene shouldn't cost the reader the other two.
+// Returns null rather than throwing: one blocked page shouldn't cost the reader the others.
 // `fallbackPrompt` is the last resort - an empty establishing shot of the setting with no
 // characters in it at all, which leaves the safety system nothing to object to.
 async function generateImage(
@@ -253,25 +283,75 @@ async function generateImage(
   return null;
 }
 
-// One entry per scene, in scene order. A null means that scene's illustration couldn't be
-// produced - callers keep the positions so the surviving images still land in the right places.
-export async function generateStoryImages(
-  storyText: string,
-  figures: StoryFigureEntry[],
-  onScene?: (index: number, image: string | null) => void
-): Promise<(string | null)[]> {
-  const { scenes, fallback } = await writeScenePrompts(storyText, figures);
+// a book has up to 13 pages; drawing them all at once runs into the image API's rate limit
+const MAX_PARALLEL_IMAGES = 5;
+
+// Writing all the prompts at once would keep every picture waiting for the last one, so the pages
+// the reader reaches first get theirs first.
+const FIRST_BATCH_PAGES = 2;
+
+export function drawOpening(page: string, figures: StoryFigureEntry[]): OpeningScene {
+  const written = writeScenePrompts([page], [0], figures).catch((err) => {
+    logger.error({ err }, 'writing the first scene prompt failed');
+    return null;
+  });
+  return {
+    page,
+    prompt: written.then((result) => result?.scenes[0] ?? null),
+    image: written.then((result) =>
+      result ? generateImage(result.scenes[0]!, 0, result.fallback, findReferencePhoto(figures)) : null
+    ),
+  };
+}
+
+export async function illustratePages(request: IllustrationRequest): Promise<void> {
+  const { pages, figures, opening, onScene } = request;
   const referencePhoto = findReferencePhoto(figures);
   if (referencePhoto) {
     logger.info({ referencePhoto }, 'illustrating over a reference photo of the real place');
   }
-  return Promise.all(
-    scenes.map(async (prompt, index) => {
-      const image = await generateImage(prompt, index, fallback, referencePhoto);
-      // reported as each scene lands, so a reader can be shown the first picture while a scene
-      // that needed retries is still rendering
-      onScene?.(index, image);
-      return image;
-    })
-  );
+
+  const prompts = new Map<number, string>();
+  const drawing: Promise<void>[] = [];
+  const openingPrompt = await opening?.prompt;
+  if (opening && openingPrompt) {
+    prompts.set(0, openingPrompt);
+    drawing.push(opening.image.then((image) => onScene(0, image)));
+  }
+
+  // pages are taken in reading order, a few at a time
+  const waiting: (() => Promise<void>)[] = [];
+  let busy = 0;
+  const draw = (task: () => Promise<void>): Promise<void> =>
+    new Promise((resolve) => {
+      waiting.push(() => task().finally(resolve));
+      startNext();
+    });
+  const startNext = (): void => {
+    while (busy < MAX_PARALLEL_IMAGES && waiting.length > 0) {
+      busy += 1;
+      void waiting.shift()!().finally(() => {
+        busy -= 1;
+        startNext();
+      });
+    }
+  };
+
+  const left = pages.map((_, i) => i).filter((i) => !prompts.has(i));
+  for (const batch of [left.slice(0, FIRST_BATCH_PAGES), left.slice(FIRST_BATCH_PAGES)]) {
+    if (batch.length === 0) continue;
+    try {
+      const { scenes, fallback } = await writeScenePrompts(pages, batch, figures, prompts);
+      batch.forEach((index, i) => {
+        const prompt = scenes[i];
+        if (prompt) prompts.set(index, prompt);
+        drawing.push(
+          draw(async () => onScene(index, await generateImage(prompt || fallback, index, fallback, referencePhoto)))
+        );
+      });
+    } catch (err) {
+      logger.error({ err, batch }, 'writing scene prompts failed'); // the other pages still get theirs
+    }
+  }
+  await Promise.all(drawing);
 }

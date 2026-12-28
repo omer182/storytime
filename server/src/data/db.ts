@@ -68,4 +68,11 @@ try {
   // column already exists
 }
 
+// JSON StoryBook - the story's pages (null: written before pages existed)
+try {
+  db.exec('ALTER TABLE stories ADD COLUMN book TEXT');
+} catch {
+  // column already exists
+}
+
 export default db;

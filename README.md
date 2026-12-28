@@ -2,7 +2,7 @@
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/riothefirst)
 
-An AI bedtime-story app. Pick a cast - a character, a place, a mood, and optionally an object - choose how long the story should be, and an LLM writes a short, personalized Hebrew story around them. Optionally, it also paints three storybook illustrations to go with it.
+An AI bedtime-story app. Pick a cast - a character, a place, a mood, and optionally an object - choose how long the story should be, and an LLM writes a short Hebrew picture book around them, read by turning its pages. Optionally, every page gets its own illustration.
 
 It's a mobile-first web app (Hebrew, right-to-left) backed by a small Node/Express API. Everything runs as one container.
 
@@ -18,9 +18,9 @@ Both are independent TypeScript projects with their own `package.json`. The fron
 ## How it works
 
 1. **Start a story.** `POST /api/stories` creates an empty story (`status: "collecting"`).
-2. **Pick the cast.** In the UI you choose from the deck of figures, one category at a time (`POST /api/stories/:id/figures`). A story needs at least one **character**, one **place**, and one **mood**; **objects** are optional.
-3. **Generate.** Pick a story length (short / medium / long, via a slider) and whether to include illustrations (off by default - it's the costlier part). `POST /api/stories/:id/generate` asks the configured LLM (OpenAI `gpt-4.1` by default; Claude is supported too) for the Hebrew story plus a short title, and saves it. If illustrations were requested, three Disney/Pixar-style pictures - opening, middle, ending - are then generated in parallel via OpenAI's image API, staying strictly on the actual plot and cast. See [Illustrations](server/README.md#illustrations).
-4. **Read it, and read it again.** Generated stories show up in history (`GET /api/stories`), with the opening illustration as their cover. Stories that were started but never generated don't. Illustrations are saved next to the database (about 380KB per illustrated story), so a story keeps its pictures when you open it again later.
+2. **Pick the cast.** The UI asks one question per screen, with big pictures to tap (or "surprise me" picks for you). A story needs at least one **character**, one **place**, and one **mood**; **objects** are optional.
+3. **Generate.** Choose a length (6, 9 or 13 pages) and whether every page is illustrated. `POST /api/stories/:id/generate` asks the configured LLM (OpenAI `gpt-6.2-sol` by default; Claude is supported too) for the story and saves it. The book opens when its first picture is ready; the rest are drawn while it is read. See [Illustrations](server/README.md#illustrations).
+4. **Read it again.** Generated stories show up under "my books" (`GET /api/stories`), with their pictures.
 
 Figures can have a thumbnail (`ui/figure-images/`) and, for places, an optional real photograph that the illustrations are painted over, so a story can happen in an actual room. See [Managing the deck](server/README.md#managing-the-deck).
 
@@ -87,7 +87,7 @@ Then, in the stack's **Environment variables** section (not in the YAML itself -
 | Variable | Example |
 |---|---|
 | `LLM_PROVIDER` | `openai` (or `anthropic`) |
-| `LLM_MODEL` | `gpt-4.1` (or `claude-haiku-4-5-20251001`) |
+| `LLM_MODEL` | `gpt-6.2-sol` (or `claude-haiku-4-5-20251001`) |
 | `OPENAI_API_KEY` | `sk-...` (also required for illustrations, regardless of `LLM_PROVIDER`) |
 | `ANTHROPIC_API_KEY` | `sk-ant-...` (only if `LLM_PROVIDER=anthropic`) |
 | `GENERATE_IMAGES` | `true` (or `false` to turn off illustrations) |
@@ -105,7 +105,8 @@ Full walkthrough (registry visibility, volume/host-path notes, building from the
 - [x] Web UI (mobile-first, Hebrew RTL)
 - [x] Deck of figures with thumbnails, managed from the UI and API
 - [x] Multi-provider LLM support (OpenAI, Claude)
-- [x] AI-generated illustrations (3 per story, plot-locked, saved with the story and shown in history)
+- [x] AI-generated illustrations (one per page, plot-locked, saved with the story and shown in history)
+- [x] Interactive stories - the reader picks what happens next
 - [x] Real-place reference photos for illustrations
 - [x] Structured logging (pino) - requests, figures added, generation timing
 - [x] System tests

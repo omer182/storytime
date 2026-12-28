@@ -10,18 +10,23 @@ const CATEGORY_LABELS: Record<Category, string> = {
   object: 'חפץ',
 };
 
-const CATEGORY_ORDER: Category[] = ['character', 'location', 'mood', 'object'];
-
-// categories shown as an image-grid picker modal, rather than an inline row of text tokens.
-// only one location is allowed per story; character/object allow multiple.
-const PICKER_CATEGORIES: Category[] = ['character', 'location', 'object'];
-const SINGLE_SELECT_CATEGORIES: Category[] = ['location'];
-
 const CATEGORY_EMOJI: Record<Category, string> = {
   character: '🧑',
   location: '📍',
   mood: '💭',
   object: '🎒',
+};
+
+const MOOD_EMOJI: Record<string, string> = {
+  PLACEHOLDERMOOD01: '😄',
+  PLACEHOLDERMOOD02: '🧭',
+  PLACEHOLDERMOOD03: '😴',
+  PLACEHOLDERMOOD04: '🤝',
+  PLACEHOLDERMOOD05: '🌱',
+  PLACEHOLDERMOOD06: '🦸',
+  PLACEHOLDERMOOD07: '🍪',
+  PLACEHOLDERMOOD08: '🐌',
+  PLACEHOLDERMOOD09: '🧗',
 };
 
 // .jpg first - the generated catalog art is stored as compressed jpg, so the common case
@@ -35,8 +40,6 @@ const STATUS_LABELS: Record<string, string> = {
   generated: 'הסיפור מוכן',
 };
 
-let selectedLength: StoryLength = 'medium';
-
 class ApiError extends Error {
   status: number;
   body: { error?: string; missing?: Category[] };
@@ -48,7 +51,6 @@ class ApiError extends Error {
   }
 }
 
-let currentStory: Story | null = null;
 let deck: Figure[] = [];
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -59,22 +61,27 @@ function byId<T extends HTMLElement>(id: string): T {
 
 const el = {
   noStory: byId<HTMLElement>('no-story'),
-  activeStory: byId<HTMLElement>('active-story'),
-  generatedWrap: byId<HTMLElement>('generated-story-wrap'),
-  generatedStoryPage: byId<HTMLElement>('generated-story-page'),
-  deckSection: byId<HTMLElement>('deck-section'),
-  deck: byId<HTMLElement>('deck'),
-  generateBar: byId<HTMLElement>('generate-bar'),
-  btnGenerate: byId<HTMLButtonElement>('btn-generate'),
+  wizard: byId<HTMLElement>('wizard'),
+  wizardDots: byId<HTMLElement>('wizard-dots'),
+  wizardTitle: byId<HTMLElement>('wizard-title'),
+  wizardHint: byId<HTMLElement>('wizard-hint'),
+  wizardGrid: byId<HTMLElement>('wizard-grid'),
+  wizardFinish: byId<HTMLElement>('wizard-finish'),
+  wizardCast: byId<HTMLElement>('wizard-cast'),
+  wizardBar: byId<HTMLElement>('wizard-bar'),
+  btnWizardBack: byId<HTMLButtonElement>('btn-wizard-back'),
+  btnWizardNext: byId<HTMLButtonElement>('btn-wizard-next'),
   btnNewStory: byId<HTMLButtonElement>('btn-new-story'),
-  btnAbandon: byId<HTMLButtonElement>('btn-abandon'),
-  btnRestartAfter: byId<HTMLButtonElement>('btn-restart-after'),
-  btnGenerateLabel: byId<HTMLElement>('btn-generate-label'),
+  btnSurprise: byId<HTMLButtonElement>('btn-surprise'),
+  book: byId<HTMLElement>('book'),
+  bookTrack: byId<HTMLElement>('book-track'),
+  bookCounter: byId<HTMLElement>('book-counter'),
+  btnBookClose: byId<HTMLButtonElement>('btn-book-close'),
+  btnBookFavorite: byId<HTMLButtonElement>('btn-book-favorite'),
+  btnBookPrev: byId<HTMLButtonElement>('btn-book-prev'),
+  btnBookNext: byId<HTMLButtonElement>('btn-book-next'),
   tabHistory: byId<HTMLElement>('tab-history'),
   historyList: byId<HTMLElement>('history-list'),
-  historyDetail: byId<HTMLElement>('history-detail'),
-  historyStory: byId<HTMLElement>('history-story'),
-  btnHistoryBack: byId<HTMLButtonElement>('btn-history-back'),
   toast: byId<HTMLElement>('toast'),
   manageList: byId<HTMLElement>('manage-list'),
   newFigureModal: byId<HTMLElement>('new-figure-modal'),
@@ -85,14 +92,8 @@ const el = {
   newFigureName: byId<HTMLInputElement>('new-figure-name'),
   newFigureDescription: byId<HTMLTextAreaElement>('new-figure-description'),
   btnCancelNewFigure: byId<HTMLButtonElement>('btn-cancel-new-figure'),
-  figurePickerModal: byId<HTMLElement>('figure-picker-modal'),
-  figurePickerModalDialog: byId<HTMLElement>('figure-picker-modal').querySelector('.modal') as HTMLElement,
-  figurePickerTitle: byId<HTMLElement>('figure-picker-title'),
-  figurePickerHint: byId<HTMLElement>('figure-picker-hint'),
-  figurePickerGrid: byId<HTMLElement>('figure-picker-grid'),
-  btnConfirmFigurePicker: byId<HTMLButtonElement>('btn-confirm-figure-picker'),
   lengthSegmented: byId<HTMLElement>('length-segmented'),
-  includeImages: byId<HTMLInputElement>('include-images'),
+  imagesChoice: byId<HTMLElement>('images-choice'),
   appShell: document.querySelector('.app-shell') as HTMLElement,
   loadingOverlay: byId<HTMLElement>('loading-overlay'),
   loadingMessage: byId<HTMLElement>('loading-message'),
@@ -120,257 +121,480 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return body as T;
 }
 
-function missingCategories(figures: { category: Category }[]): Category[] {
-  const present = new Set(figures.map((f) => f.category));
-  return REQUIRED_CATEGORIES.filter((cat) => !present.has(cat));
-}
-
-const ILLUSTRATION_ALTS = ['איור פתיחת הסיפור', 'איור מאמצע הסיפור', 'איור סיום הסיפור'];
-
-function illustrationElement(index: number, src: string | null): HTMLElement {
-  if (src) {
-    const img = document.createElement('img');
-    img.src = src;
-    img.alt = ILLUSTRATION_ALTS[index];
-    img.className = 'story-illustration';
-    img.dataset.slot = String(index);
-    return img;
+// a figure's picture, or its emoji when it has none
+function figureThumb(figure: { uid: string; name: string; category: Category }, className: string): HTMLElement {
+  const thumb = document.createElement('div');
+  thumb.className = className;
+  const emoji = MOOD_EMOJI[figure.uid] || CATEGORY_EMOJI[figure.category];
+  if (figure.category === 'mood') {
+    thumb.textContent = emoji;
+    return thumb;
   }
-  // the story text arrives before its pictures, so each scene holds its place with a shimmering
-  // frame that is swapped for the illustration when it lands
-  const slot = document.createElement('div');
-  slot.className = 'story-illustration story-illustration-pending';
-  slot.dataset.slot = String(index);
-  slot.setAttribute('role', 'img');
-  slot.setAttribute('aria-label', `${ILLUSTRATION_ALTS[index]} - עוד רגע…`);
-  return slot;
+  const candidates = figureImageCandidates(figure.uid);
+  const img = document.createElement('img');
+  img.alt = '';
+  img.src = candidates.shift()!;
+  img.addEventListener('error', () => {
+    const nextSrc = candidates.shift();
+    if (nextSrc) img.src = nextSrc;
+    else thumb.replaceChildren(emoji);
+  });
+  thumb.appendChild(img);
+  return thumb;
 }
 
-type StoryPageContent = Pick<Story, 'title' | 'storyText' | 'images' | 'imagesPending' | 'figures'>;
+// ---------------------------------------------------------------- picking a cast, step by step
 
-// the illustrated story page plus its cast - shared by the create tab's freshly generated story
-// and a story opened from history
-function renderStoryPage(target: HTMLElement, story: StoryPageContent): void {
-  target.innerHTML = '';
-  const page = document.createElement('div');
-  page.className = 'story-page';
-  const titleEl = document.createElement('h2');
-  titleEl.className = 'story-title';
-  titleEl.textContent = story.title || '';
-  const storyEl = document.createElement('div');
-  storyEl.className = 'story-text';
-  const ornament = (position: 'top' | 'bottom') => {
-    const div = document.createElement('div');
-    div.className = `story-ornament story-ornament-${position}`;
-    div.setAttribute('aria-hidden', 'true');
-    div.textContent = '❧';
-    return div;
-  };
-  page.append(titleEl, ornament('top'), storyEl, ornament('bottom'));
-  target.appendChild(page);
+interface WizardStep {
+  category: Category;
+  title: string;
+  hint: string;
+  max: number;
+}
 
-  const tags = document.createElement('ul');
-  tags.className = 'figure-list readonly';
-  story.figures.forEach((f) => {
-    const li = document.createElement('li');
-    li.dataset.cat = f.category;
-    const nameSpan = document.createElement('span');
-    nameSpan.textContent = f.name;
-    li.appendChild(nameSpan);
-    tags.appendChild(li);
-  });
-  target.appendChild(tags);
+const STEPS: WizardStep[] = [
+  { category: 'character', title: 'מי בסיפור?', hint: 'אפשר לבחור עד שלושה חברים', max: 3 },
+  { category: 'location', title: 'איפה זה קורה?', hint: 'בוחרים מקום אחד', max: 1 },
+  { category: 'mood', title: 'איזה סיפור בא לכם?', hint: 'בוחרים אחד', max: 1 },
+  { category: 'object', title: 'מה לוקחים איתנו?', hint: 'לא חייבים', max: 2 },
+];
 
-  const storyText = story.storyText || '';
-  const images = story.images;
-  const pending = story.imagesPending;
+// the picks live here until the story is created - nothing is saved for a story nobody finished
+let step = 0;
+let picked: Figure[] = [];
 
-  // paragraphs are separated by blank lines, but a paragraph can hold single line breaks of its
-  // own - gpt-4.1 puts each line of dialogue on its own line, and .story-text renders those with
-  // white-space: pre-wrap. Each line is trimmed because it also arrives with trailing spaces,
-  // which pre-wrap would otherwise keep and hang off the edge of the line.
-  const paragraphs = storyText
-    .split(/\n{2,}/)
-    .map((p) =>
-      p
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join('\n')
-    )
-    .filter(Boolean);
-  // a slot stays empty when that one illustration failed - the other scenes still get theirs.
-  // while `pending` it is a picture still rendering, and gets a placeholder instead.
-  const imageAt = (i: number) => (images && images.length >= 3 ? images[i] : null);
-  const showsSlot = (i: number) => Boolean(imageAt(i)) || Boolean(pending);
-  const middleIndex = Math.floor((paragraphs.length - 1) / 2);
+const picksOf = (category: Category) => picked.filter((f) => f.category === category);
 
-  if (showsSlot(0)) storyEl.appendChild(illustrationElement(0, imageAt(0)));
-
-  paragraphs.forEach((text, i) => {
-    const p = document.createElement('p');
-    p.textContent = text;
-    storyEl.appendChild(p);
-    if (i === middleIndex && showsSlot(1)) {
-      storyEl.appendChild(illustrationElement(1, imageAt(1)));
+function togglePick(figure: Figure): void {
+  const { max } = STEPS[step];
+  if (picked.some((f) => f.uid === figure.uid)) {
+    picked = picked.filter((f) => f.uid !== figure.uid);
+  } else {
+    const same = picksOf(figure.category);
+    if (same.length >= max) {
+      if (max > 1) return showToast(`אפשר לבחור עד ${max}`);
+      picked = picked.filter((f) => f.uid !== same[0].uid);
     }
+    picked.push(figure);
+  }
+  syncWizard();
+}
+
+function openWizard(startStep: number): void {
+  el.noStory.classList.add('hidden');
+  el.wizard.classList.remove('hidden');
+  el.wizardBar.classList.remove('hidden');
+  showStep(startStep);
+}
+
+function closeWizard(): void {
+  picked = [];
+  el.noStory.classList.remove('hidden');
+  el.wizard.classList.add('hidden');
+  el.wizardBar.classList.add('hidden');
+}
+
+function showStep(index: number): void {
+  step = index;
+  const finish = step === STEPS.length;
+  el.wizardGrid.classList.toggle('hidden', finish);
+  el.wizardFinish.classList.toggle('hidden', !finish);
+  el.wizardTitle.textContent = finish ? 'הכל מוכן!' : STEPS[step].title;
+  el.wizardHint.textContent = finish ? 'רוצים להחליף? לחצו על התמונה' : STEPS[step].hint;
+  el.wizardGrid.replaceChildren();
+
+  if (!finish) {
+    deck
+      .filter((f) => f.category === STEPS[step].category)
+      .forEach((figure) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'pick-card';
+        card.dataset.uid = figure.uid;
+        const name = document.createElement('span');
+        name.className = 'pick-card-name';
+        name.textContent = figure.name;
+        const check = document.createElement('span');
+        check.className = 'pick-card-check';
+        check.textContent = '✓';
+        check.setAttribute('aria-hidden', 'true');
+        card.append(figureThumb(figure, 'pick-card-thumb'), name, check);
+        card.addEventListener('click', () => togglePick(figure));
+        el.wizardGrid.appendChild(card);
+      });
+  }
+  syncWizard();
+  byId('tab-create').scrollTop = 0;
+  el.wizardTitle.focus({ preventScroll: true });
+}
+
+function syncWizard(): void {
+  const finish = step === STEPS.length;
+  el.wizardDots.replaceChildren(
+    ...Array.from({ length: STEPS.length + 1 }, (_, i) => {
+      const dot = document.createElement('li');
+      dot.classList.toggle('done', i < step);
+      dot.classList.toggle('current', i === step);
+      return dot;
+    })
+  );
+
+  el.wizardGrid.querySelectorAll<HTMLElement>('.pick-card').forEach((card) => {
+    card.setAttribute('aria-pressed', String(picked.some((f) => f.uid === card.dataset.uid)));
   });
 
-  if (showsSlot(2)) storyEl.appendChild(illustrationElement(2, imageAt(2)));
-}
-
-// Swaps in the pictures that have arrived without rebuilding the story around them, so the text
-// the reader is looking at doesn't jump. Once done, any placeholder still empty is a scene that
-// couldn't be drawn, and is dropped.
-function applyIllustrations(target: HTMLElement, images: (string | null)[], done: boolean): void {
-  target
-    .querySelectorAll<HTMLElement>('.story-illustration-pending')
-    .forEach((slot) => {
-      const index = Number(slot.dataset.slot);
-      const src = images[index];
-      if (src) slot.replaceWith(illustrationElement(index, src));
-      else if (done) slot.remove();
-    });
-}
-
-function renderStory(): void {
-  if (!currentStory) {
-    el.noStory.classList.remove('hidden');
-    el.activeStory.classList.add('hidden');
-    el.generateBar.classList.add('hidden');
+  if (finish) {
+    el.wizardCast.replaceChildren(
+      ...STEPS.flatMap(({ category }, i) =>
+        picksOf(category).map((figure) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'cast-item';
+          btn.setAttribute('aria-label', `להחליף את ${figure.name}`);
+          const name = document.createElement('span');
+          name.textContent = figure.name;
+          btn.append(figureThumb(figure, 'cast-thumb'), name);
+          btn.addEventListener('click', () => showStep(i));
+          return btn;
+        })
+      )
+    );
+    el.btnWizardNext.textContent = '✦ צרו לי סיפור ✦';
+    el.btnWizardNext.disabled = false;
     return;
   }
-
-  el.noStory.classList.add('hidden');
-  el.activeStory.classList.remove('hidden');
-
-  const isGenerated = currentStory.status === 'generated';
-
-  if (isGenerated && currentStory.storyText) {
-    renderStoryPage(el.generatedStoryPage, currentStory);
-    el.generatedWrap.classList.remove('hidden');
-    el.deckSection.classList.add('hidden');
-    el.generateBar.classList.add('hidden');
-  } else {
-    el.generatedWrap.classList.add('hidden');
-    el.deckSection.classList.remove('hidden');
-    el.generateBar.classList.remove('hidden');
-    el.btnGenerate.disabled = missingCategories(currentStory.figures).length > 0;
-    syncDeckSelection();
-  }
+  const { category } = STEPS[step];
+  const count = picksOf(category).length;
+  const optional = !REQUIRED_CATEGORIES.includes(category);
+  el.btnWizardNext.textContent = count === 0 && optional ? 'ממשיכים בלי' : 'הלאה';
+  el.btnWizardNext.disabled = count === 0 && !optional;
 }
 
-// the deck's DOM is built once per loadDeck() and only its selection state is synced
-// afterwards, so picking a figure never rebuilds (or re-scrolls) the controls
-function buildDeck(): void {
-  el.deck.innerHTML = '';
-  const groups: Partial<Record<Category, Figure[]>> = {};
-  deck.forEach((f) => {
-    if (!groups[f.category]) groups[f.category] = [];
-    groups[f.category]!.push(f);
-  });
+function sample<T>(items: T[], count: number): T[] {
+  const pool = [...items];
+  return Array.from({ length: Math.min(count, pool.length) }, () =>
+    pool.splice(Math.floor(Math.random() * pool.length), 1)[0]
+  );
+}
 
-  CATEGORY_ORDER.filter((cat) => groups[cat]).forEach((cat) => {
-    const group = document.createElement('div');
-    group.className = 'deck-group';
-    group.dataset.cat = cat;
+function surprise(): void {
+  const from = (category: Category, count: number) => sample(deck.filter((f) => f.category === category), count);
+  picked = [
+    ...from('character', 2),
+    ...from('location', 1),
+    ...from('mood', 1),
+    ...from('object', Math.random() < 0.5 ? 1 : 0),
+  ];
+  // a deck emptied of a whole category sends the reader to that step instead
+  const missing = STEPS.findIndex((s) => REQUIRED_CATEGORIES.includes(s.category) && picksOf(s.category).length === 0);
+  openWizard(missing === -1 ? STEPS.length : missing);
+}
 
-    const label = document.createElement('div');
-    label.className = 'deck-group-label';
-    label.textContent = CATEGORY_LABELS[cat] || cat;
-    if (!REQUIRED_CATEGORIES.includes(cat)) {
-      const optional = document.createElement('span');
-      optional.className = 'deck-group-optional';
-      optional.textContent = '(לא חובה)';
-      label.appendChild(optional);
-    }
-    group.appendChild(label);
+// ---------------------------------------------------------------- the book
 
-    const controls = document.createElement('div');
-    controls.className = 'deck-group-controls';
-    group.appendChild(controls);
+let bookStory: Story | null = null;
+let bookSlide = 0;
+let bookReturnFocus: HTMLElement | null = null;
 
-    if (PICKER_CATEGORIES.includes(cat)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'token-btn picker-trigger';
-      btn.innerHTML = `<span>${CATEGORY_EMOJI[cat]} בחרו ${CATEGORY_LABELS[cat]}</span>`;
-      const countSpan = document.createElement('span');
-      countSpan.className = 'picker-trigger-count';
-      btn.appendChild(countSpan);
-      btn.addEventListener('click', () => openFigurePickerModal(cat));
-      controls.appendChild(btn);
-      const chips = document.createElement('ul');
-      chips.className = 'figure-list category-chips';
-      controls.appendChild(chips);
+const MAX_WORDS_PER_LEGACY_PAGE = 45;
+
+// stories written before books had pages are one long text: group their paragraphs into pages
+function legacyPages(text: string): string[] {
+  const pages: string[] = [];
+  let words = 0;
+  for (const raw of text.split(/\n{2,}/)) {
+    const paragraph = raw.split('\n').map((line) => line.trim()).filter(Boolean).join('\n');
+    if (!paragraph) continue;
+    const count = paragraph.split(/\s+/).length;
+    if (pages.length > 0 && words + count <= MAX_WORDS_PER_LEGACY_PAGE) {
+      pages[pages.length - 1] += `\n${paragraph}`;
+      words += count;
     } else {
-      // all options visible as toggle chips - the chip itself shows whether it's picked
-      const row = document.createElement('div');
-      row.className = 'toggle-chips';
-      row.setAttribute('role', 'group');
-      row.setAttribute('aria-label', CATEGORY_LABELS[cat]);
-      groups[cat]!.forEach((figure) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'toggle-chip';
-        btn.dataset.uid = figure.uid;
-        btn.dataset.name = figure.name;
-        btn.addEventListener('click', () => toggleMood(figure.uid));
-        row.appendChild(btn);
-      });
-      controls.appendChild(row);
+      pages.push(paragraph);
+      words = count;
     }
-
-    el.deck.appendChild(group);
-  });
-  syncDeckSelection();
+  }
+  return pages;
 }
 
-function syncDeckSelection(): void {
-  const figures = currentStory?.figures || [];
-  el.deck.querySelectorAll<HTMLElement>('.deck-group').forEach((group) => {
-    const picked = figures.filter((f) => f.category === group.dataset.cat);
+function bookPages(story: Story): string[] {
+  return story.pages || legacyPages(story.storyText || '');
+}
 
-    const count = group.querySelector<HTMLElement>('.picker-trigger-count');
-    if (count) count.textContent = picked.length > 0 ? `${picked.length} נבחרו` : '';
+function imageForPage(story: Story, page: number): string | null {
+  const images = story.images || [];
+  if (story.pages) return images[page] || null;
+  // the three pictures of an old story: opening, middle, ending
+  const last = bookPages(story).length - 1;
+  const scene = [0, Math.floor(last / 2), last].indexOf(page);
+  return scene === -1 ? null : images[scene] || null;
+}
 
-    group.querySelectorAll<HTMLButtonElement>('.toggle-chip').forEach((btn) => {
-      const isPicked = picked.some((f) => f.uid === btn.dataset.uid);
-      btn.setAttribute('aria-pressed', String(isPicked));
-      btn.textContent = btn.dataset.name!;
-      if (isPicked) {
-        const check = document.createElement('span');
-        check.className = 'toggle-chip-check';
-        check.textContent = '✓\u00a0'; // a no-break space keeps the ✓ on the name's first line
-        check.setAttribute('aria-hidden', 'true');
-        btn.prepend(check);
-      }
-    });
+function slide(className: string): HTMLElement {
+  const section = document.createElement('section');
+  section.className = `slide ${className}`;
+  return section;
+}
 
-    const chips = group.querySelector<HTMLUListElement>('.category-chips');
-    if (!chips) return;
-    chips.innerHTML = '';
-    picked.forEach((f) => {
-      const li = document.createElement('li');
-      li.dataset.cat = f.category;
-      const nameSpan = document.createElement('span');
-      nameSpan.textContent = f.name;
-      li.appendChild(nameSpan);
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.textContent = '✕';
-      removeBtn.title = 'הסר';
-      removeBtn.setAttribute('aria-label', `הסר את ${f.name}`);
-      removeBtn.addEventListener('click', () => removeFigure(f.entryId));
-      li.appendChild(removeBtn);
-      chips.appendChild(li);
-    });
+function button(label: string, className: string, onClick: () => void): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  btn.textContent = label;
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function coverSlide(story: Story): HTMLElement {
+  const section = slide('slide-cover');
+  const title = document.createElement('h2');
+  title.id = 'book-title';
+  title.textContent = story.title || 'סיפור לפני השינה';
+  const cast = document.createElement('div');
+  cast.className = 'cover-cast';
+  story.figures.filter((f) => f.category === 'character').slice(0, 3).forEach((f) => cast.appendChild(figureThumb(f, 'cover-thumb')));
+  section.append(cast, title, button('✦ מתחילים ✦', 'primary large', () => goToSlide(1)));
+  return section;
+}
+
+function pageSlide(text: string, page: number): HTMLElement {
+  const section = slide('slide-page');
+  section.dataset.page = String(page);
+  const art = document.createElement('div');
+  art.className = 'page-art';
+  const words = document.createElement('p');
+  words.className = 'page-text';
+  words.textContent = text;
+  section.append(art, words);
+  return section;
+}
+
+function endSlide(): HTMLElement {
+  const section = slide('slide-end');
+  const title = document.createElement('h2');
+  title.textContent = 'סוף';
+  const moon = document.createElement('div');
+  moon.className = 'end-moon';
+  moon.textContent = '🌙';
+  moon.setAttribute('aria-hidden', 'true');
+  const sub = document.createElement('p');
+  sub.textContent = 'לילה טוב';
+  section.append(
+    moon,
+    title,
+    sub,
+    button('שוב מההתחלה', 'primary large', () => goToSlide(0)),
+    button('סיפור חדש', 'secondary large', () => {
+      closeBook();
+      byId('nav-create').click();
+    })
+  );
+  return section;
+}
+
+function renderBook(): void {
+  const story = bookStory!;
+  const slides = [coverSlide(story)];
+  bookPages(story).forEach((text, i) => {
+    slides.push(pageSlide(text, i));
   });
+  slides.push(endSlide());
+  el.bookTrack.replaceChildren(...slides);
+  syncBookArt();
+  syncFavorite();
+}
+
+// fills in the pictures that have arrived, leaving the text the reader is looking at alone
+function syncBookArt(): void {
+  const story = bookStory!;
+  el.bookTrack.querySelectorAll<HTMLElement>('.slide-page').forEach((section) => {
+    const page = Number(section.dataset.page);
+    const src = imageForPage(story, page);
+    const art = section.querySelector<HTMLElement>('.page-art')!;
+    art.classList.toggle('pending', !src && Boolean(story.imagesPending));
+    section.classList.toggle('no-art', !src && !story.imagesPending);
+    if (src && art.querySelector('img')?.getAttribute('src') !== src) {
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = `ציור לעמוד ${page + 1}`;
+      img.draggable = false;
+      art.replaceChildren(img);
+    }
+  });
+}
+
+function syncFavorite(): void {
+  const on = Boolean(bookStory?.favorite);
+  el.btnBookFavorite.textContent = on ? '★' : '☆';
+  el.btnBookFavorite.classList.toggle('active', on);
+  el.btnBookFavorite.setAttribute('aria-pressed', String(on));
+}
+
+// The slides are sheets stacked like a real Hebrew book, bound on the right. --turn says how far a
+// sheet is folded over: 0 lies flat, 1 is turned away to the right.
+function sheets(): HTMLElement[] {
+  return Array.from(el.bookTrack.children) as HTMLElement[];
+}
+
+function setTurn(sheet: HTMLElement, turn: number): void {
+  sheet.style.setProperty('--turn', turn.toFixed(4));
+}
+
+function goToSlide(index: number, animate = true): void {
+  const all = sheets();
+  if (all.length === 0) return;
+  bookSlide = Math.min(Math.max(index, 0), all.length - 1);
+  el.bookTrack.classList.toggle('still', !animate);
+  all.forEach((sheet, i) => {
+    sheet.style.zIndex = String(all.length - i);
+    sheet.classList.toggle('turned', i < bookSlide);
+    // the next sheet lies ready under the current one; the ones below it aren't needed yet
+    sheet.classList.toggle('waiting', i > bookSlide + 1);
+    sheet.inert = i !== bookSlide;
+    setTurn(sheet, i < bookSlide ? 1 : 0);
+  });
+  if (!animate) {
+    void el.bookTrack.offsetWidth; // apply the positions before transitions come back
+    el.bookTrack.classList.remove('still');
+  }
+  const page = all[bookSlide].dataset.page;
+  el.bookCounter.textContent = page === undefined ? '' : `${Number(page) + 1} / ${bookPages(bookStory!).length}`;
+  el.btnBookPrev.disabled = bookSlide === 0;
+  el.btnBookNext.disabled = bookSlide === all.length - 1;
+}
+
+// Dragging folds the page along with the finger: to the right turns forward, to the left turns back.
+const DRAG_START_PX = 8;
+const FLICK_PX_PER_MS = 0.4;
+const TURN_THRESHOLD = 0.3;
+
+interface PageDrag {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastTime: number;
+  velocity: number;
+  // the sheet being folded, once the drag is clearly sideways
+  sheet: HTMLElement | null;
+  forward: boolean;
+}
+
+let pageDrag: PageDrag | null = null;
+let endedDragAt = 0;
+
+el.bookTrack.addEventListener('pointerdown', (event) => {
+  if (pageDrag || !event.isPrimary || event.button !== 0) return;
+  pageDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastTime: event.timeStamp,
+    velocity: 0,
+    sheet: null,
+    forward: true,
+  };
+});
+
+el.bookTrack.addEventListener('pointermove', (event) => {
+  const drag = pageDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  const dx = event.clientX - drag.startX;
+  if (!drag.sheet) {
+    if (Math.abs(event.clientY - drag.startY) > Math.max(Math.abs(dx), DRAG_START_PX)) {
+      pageDrag = null; // scrolling a long page
+      return;
+    }
+    if (Math.abs(dx) < DRAG_START_PX) return;
+    drag.forward = dx > 0;
+    const all = sheets();
+    const sheet = all[drag.forward ? bookSlide : bookSlide - 1];
+    if (!sheet || (drag.forward && bookSlide === all.length - 1)) {
+      pageDrag = null; // nothing to turn to
+      return;
+    }
+    drag.sheet = sheet;
+    sheet.classList.add('dragging');
+    el.bookTrack.setPointerCapture(event.pointerId);
+  }
+  const elapsed = event.timeStamp - drag.lastTime;
+  if (elapsed > 0) drag.velocity = (event.clientX - drag.lastX) / elapsed;
+  drag.lastX = event.clientX;
+  drag.lastTime = event.timeStamp;
+  const folded = dx / (el.bookTrack.clientWidth * 0.8) + (drag.forward ? 0 : 1);
+  setTurn(drag.sheet, Math.min(Math.max(folded, 0), 1));
+});
+
+function endPageDrag(event: PointerEvent): void {
+  const drag = pageDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  pageDrag = null;
+  if (!drag.sheet) return;
+  drag.sheet.classList.remove('dragging');
+  endedDragAt = event.timeStamp;
+  const way = drag.forward ? 1 : -1;
+  const travelled = ((drag.lastX - drag.startX) * way) / el.bookTrack.clientWidth;
+  const flicked = drag.velocity * way > FLICK_PX_PER_MS;
+  const turns = event.type === 'pointerup' && (flicked || travelled > TURN_THRESHOLD);
+  goToSlide(turns ? bookSlide + way : bookSlide);
+}
+
+el.bookTrack.addEventListener('pointerup', endPageDrag);
+el.bookTrack.addEventListener('pointercancel', endPageDrag);
+
+// letting go of a page over a button must not press it
+el.bookTrack.addEventListener(
+  'click',
+  (event) => {
+    if (endedDragAt && event.timeStamp - endedDragAt < 50) event.stopPropagation();
+  },
+  true
+);
+
+function openBook(story: Story): void {
+  bookReturnFocus = document.activeElement as HTMLElement;
+  bookStory = story;
+  renderBook();
+  el.book.classList.remove('hidden');
+  el.appShell.inert = true;
+  goToSlide(0, false);
+  el.bookTrack.focus({ preventScroll: true });
+  document.addEventListener('keydown', onBookKeydown);
+  history.pushState({ book: story.id }, ''); // the phone's back button closes the book
+  if (story.imagesPending) pollIllustrations(story.id);
+}
+
+function closeBook(): void {
+  if (bookStory) history.back();
+  hideBook();
+}
+
+function hideBook(): void {
+  if (!bookStory) return;
+  pageDrag = null;
+  stopIllustrationPolling();
+  bookStory = null;
+  el.book.classList.add('hidden');
+  el.appShell.inert = false;
+  el.bookTrack.replaceChildren();
+  document.removeEventListener('keydown', onBookKeydown);
+  if (el.tabHistory.classList.contains('active')) void loadHistory();
+  bookReturnFocus?.focus({ preventScroll: true });
+}
+
+window.addEventListener('popstate', hideBook);
+
+function onBookKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeBook();
+  else if (event.key === 'ArrowLeft') goToSlide(bookSlide + 1);
+  else if (event.key === 'ArrowRight') goToSlide(bookSlide - 1);
+  else return;
+  event.preventDefault();
 }
 
 async function loadDeck(): Promise<void> {
   deck = await api<Figure[]>('/figures');
-  buildDeck();
   renderManageList();
 }
 
@@ -389,11 +613,7 @@ function renderManageList(): void {
     const name = document.createElement('span');
     name.className = 'name';
     name.textContent = `${figure.name} (${CATEGORY_LABELS[figure.category]})`;
-    const uid = document.createElement('span');
-    uid.className = 'uid';
-    uid.textContent = figure.uid;
-    info.appendChild(name);
-    info.appendChild(uid);
+    info.append(figureThumb(figure, 'manage-thumb'), name);
 
     const removeBtn = document.createElement('button');
     removeBtn.textContent = '✕';
@@ -477,206 +697,6 @@ async function deleteFigureFromDeck(uid: string): Promise<void> {
   }
 }
 
-let pickerCategory: Category | null = null;
-let pickerSelectedUids = new Set<string>();
-let pickerReturnFocus: HTMLElement | null = null;
-
-function openFigurePickerModal(category: Category): void {
-  if (!currentStory) return;
-  pickerCategory = category;
-  pickerSelectedUids = new Set(
-    currentStory.figures.filter((f) => f.category === category).map((f) => f.uid)
-  );
-  pickerReturnFocus = document.activeElement as HTMLElement;
-  el.figurePickerTitle.textContent = `בחרו ${CATEGORY_LABELS[category]}`;
-  el.figurePickerHint.textContent = SINGLE_SELECT_CATEGORIES.includes(category)
-    ? 'ניתן לבחור מקום אחד'
-    : 'ניתן לבחור כמה שרוצים';
-  renderFigurePickerGrid();
-  el.figurePickerModal.classList.remove('hidden');
-  document.addEventListener('keydown', onFigurePickerKeydown);
-}
-
-function closeFigurePickerModal(): void {
-  pickerCategory = null;
-  el.figurePickerModal.classList.add('hidden');
-  document.removeEventListener('keydown', onFigurePickerKeydown);
-  pickerReturnFocus?.focus();
-  pickerReturnFocus = null;
-}
-
-function onFigurePickerKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    closeFigurePickerModal();
-    return;
-  }
-  if (event.key !== 'Tab') return;
-  const focusable = el.figurePickerModalDialog.querySelectorAll<HTMLElement>(
-    'button, input, select, textarea, [tabindex]:not([tabindex="-1"])'
-  );
-  if (focusable.length === 0) return;
-  const first = focusable[0];
-  const last = focusable[focusable.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault();
-    last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault();
-    first.focus();
-  }
-}
-
-function renderFigurePickerGrid(): void {
-  if (!pickerCategory) return;
-  const category = pickerCategory;
-  el.figurePickerGrid.innerHTML = '';
-  deck
-    .filter((f) => f.category === category)
-    .forEach((figure) => {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'figure-card';
-      card.classList.toggle('selected', pickerSelectedUids.has(figure.uid));
-
-      const thumb = document.createElement('div');
-      thumb.className = 'figure-card-thumb';
-      const img = document.createElement('img');
-      const candidates = figureImageCandidates(figure.uid);
-      let candidateIndex = 0;
-      img.alt = figure.name;
-      img.src = candidates[0];
-      img.addEventListener('error', () => {
-        candidateIndex += 1;
-        if (candidateIndex < candidates.length) {
-          img.src = candidates[candidateIndex];
-        } else {
-          thumb.innerHTML = '';
-          thumb.textContent = CATEGORY_EMOJI[category];
-        }
-      });
-      thumb.appendChild(img);
-      card.appendChild(thumb);
-
-      const check = document.createElement('span');
-      check.className = 'figure-card-check';
-      check.textContent = '✓';
-      check.setAttribute('aria-hidden', 'true');
-      card.appendChild(check);
-
-      const name = document.createElement('span');
-      name.className = 'figure-card-name';
-      name.textContent = figure.name;
-      card.appendChild(name);
-
-      card.addEventListener('click', () => {
-        if (SINGLE_SELECT_CATEGORIES.includes(category)) {
-          pickerSelectedUids.clear();
-          pickerSelectedUids.add(figure.uid);
-        } else if (pickerSelectedUids.has(figure.uid)) {
-          pickerSelectedUids.delete(figure.uid);
-        } else {
-          pickerSelectedUids.add(figure.uid);
-        }
-        renderFigurePickerGrid();
-      });
-
-      el.figurePickerGrid.appendChild(card);
-    });
-}
-
-async function confirmFigurePicker(): Promise<void> {
-  if (!pickerCategory || !currentStory) {
-    closeFigurePickerModal();
-    return;
-  }
-  const category = pickerCategory;
-  const before = new Set(
-    currentStory.figures.filter((f) => f.category === category).map((f) => f.uid)
-  );
-  const toAdd = [...pickerSelectedUids].filter((uid) => !before.has(uid));
-  const toRemove = currentStory.figures.filter((f) => f.category === category && !pickerSelectedUids.has(f.uid));
-
-  closeFigurePickerModal();
-  if (!currentStory) return;
-
-  try {
-    for (const entry of toRemove) {
-      await api(`/stories/${currentStory.id}/figures/${entry.entryId}`, { method: 'DELETE' });
-      currentStory.figures = currentStory.figures.filter((f) => f.entryId !== entry.entryId);
-    }
-    for (const uid of toAdd) {
-      const result = await api<AddFigureResult>(`/stories/${currentStory.id}/figures`, {
-        method: 'POST',
-        body: JSON.stringify({ uid }),
-      });
-      if (result.figures) currentStory.figures = result.figures;
-    }
-  } catch (err) {
-    showToast((err as Error).message);
-  } finally {
-    renderStory();
-  }
-}
-
-async function newStory(): Promise<void> {
-  currentStory = await api<Story>('/stories', { method: 'POST' });
-  renderStory();
-}
-
-async function addFigureToStory(uid: string): Promise<void> {
-  if (!currentStory) return;
-  try {
-    const result = await api<AddFigureResult>(`/stories/${currentStory.id}/figures`, {
-      method: 'POST',
-      body: JSON.stringify({ uid }),
-    });
-    if (!result.recognized) {
-      // the deck changed under us (e.g. deleted from another tab) - refresh it
-      showToast('הדמות כבר לא קיימת');
-      await loadDeck();
-      return;
-    }
-    if (result.duplicate) {
-      showToast(`${result.figure!.name} כבר נוסף`);
-      return;
-    }
-    currentStory.figures = result.figures!;
-    renderStory();
-  } catch (err) {
-    showToast((err as Error).message);
-  }
-}
-
-// uids with an add/remove request in flight - a fast double tap must not add a mood twice
-const moodRequestsInFlight = new Set<string>();
-
-async function toggleMood(uid: string): Promise<void> {
-  if (!currentStory || moodRequestsInFlight.has(uid)) return;
-  const chip = el.deck.querySelector<HTMLElement>(`.toggle-chip[data-uid="${CSS.escape(uid)}"]`);
-  moodRequestsInFlight.add(uid);
-  chip?.setAttribute('aria-busy', 'true');
-  try {
-    const entry = currentStory.figures.find((f) => f.uid === uid);
-    if (entry) await removeFigure(entry.entryId);
-    else await addFigureToStory(uid);
-  } finally {
-    moodRequestsInFlight.delete(uid);
-    chip?.removeAttribute('aria-busy');
-  }
-}
-
-async function removeFigure(entryId: number): Promise<void> {
-  if (!currentStory) return;
-  try {
-    await api(`/stories/${currentStory.id}/figures/${entryId}`, { method: 'DELETE' });
-    currentStory.figures = currentStory.figures.filter((f) => f.entryId !== entryId);
-    renderStory();
-  } catch (err) {
-    showToast((err as Error).message);
-  }
-}
-
 function showLoadingOverlay(message: string): void {
   el.loadingMessage.textContent = message;
   el.loadingOverlay.classList.remove('hidden');
@@ -688,12 +708,39 @@ function hideLoadingOverlay(): void {
   el.appShell.classList.remove('blurred');
 }
 
-function selectLength(button: HTMLButtonElement): void {
+// how the family likes its stories is remembered on the device
+const settings: { length: StoryLength; images: boolean } = {
+  length: 'medium',
+  images: true,
+};
+const SETTINGS_KEY = 'storytime-settings';
+try {
+  Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
+} catch {
+  // unreadable or blocked storage - the defaults are fine
+}
+
+function changeSettings(change: Partial<typeof settings>): void {
+  Object.assign(settings, change);
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // not remembered, still used for this story
+  }
+  syncSettings();
+}
+
+function syncSettings(): void {
   el.lengthSegmented.querySelectorAll<HTMLButtonElement>('.segmented-btn').forEach((btn) => {
-    btn.classList.remove('active');
+    const active = btn.dataset.length === settings.length;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
   });
-  button.classList.add('active');
-  selectedLength = button.dataset.length as StoryLength;
+  el.imagesChoice.querySelectorAll<HTMLButtonElement>('.picture-btn').forEach((btn) => {
+    const active = (btn.dataset.images === 'yes') === settings.images;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
 }
 
 interface IllustrationsResponse {
@@ -715,82 +762,87 @@ function stopIllustrationPolling(): void {
   }
 }
 
-// The generate call now returns as soon as the story text is ready, so the pictures are collected
-// here and dropped into their placeholders as they arrive.
+// The text arrives before its pictures: they are collected here and shown as they land.
 function pollIllustrations(storyId: string): void {
   stopIllustrationPolling();
   const deadline = Date.now() + ILLUSTRATION_POLL_TIMEOUT_MS;
 
-  const finish = (images: (string | null)[]) => {
-    if (currentStory && currentStory.id === storyId) {
-      currentStory.images = images;
-      currentStory.imagesPending = false;
-    }
-    applyIllustrations(el.generatedStoryPage, images, true);
-  };
-
   const tick = async (): Promise<void> => {
-    // the reader moved on to another story - their pictures aren't wanted any more
-    if (!currentStory || currentStory.id !== storyId) return stopIllustrationPolling();
-
+    if (bookStory?.id !== storyId) return;
+    let done = Date.now() >= deadline;
     try {
       const res = await api<IllustrationsResponse>(`/stories/${storyId}/images`);
-      if (!currentStory || currentStory.id !== storyId) return stopIllustrationPolling();
-
-      // 'none' means the server has no job for this story (illustrations off, or restarted)
-      if (res.status === 'none') return finish([]);
-      if (res.status === 'done') return finish(res.images);
-
-      if (currentStory) currentStory.images = res.images;
-      applyIllustrations(el.generatedStoryPage, res.images, false);
+      if (bookStory?.id !== storyId) return;
+      // 'none': the server has no job for this story (it restarted) - keep what already arrived
+      if (res.status !== 'none') bookStory.images = res.images;
+      done = done || res.status !== 'pending';
     } catch {
       // a failed poll is not fatal - the next tick tries again
     }
-
-    if (Date.now() >= deadline) return finish(currentStory?.images || []);
-    illustrationPollTimer = window.setTimeout(tick, ILLUSTRATION_POLL_MS);
+    if (done) bookStory.imagesPending = false;
+    syncBookArt();
+    if (!done) illustrationPollTimer = window.setTimeout(tick, ILLUSTRATION_POLL_MS);
   };
 
-  void tick();
+  illustrationPollTimer = window.setTimeout(tick, ILLUSTRATION_POLL_MS);
 }
 
-async function generateStory(): Promise<void> {
-  if (!currentStory) return;
-  const length = selectedLength;
-  const generateImages = el.includeImages.checked;
+const FIRST_PICTURE_POLL_MS = 1000;
+const FIRST_PICTURE_TIMEOUT_MS = 45 * 1000;
 
-  el.btnGenerate.disabled = true;
-  el.btnGenerate.setAttribute('aria-busy', 'true');
-  el.btnGenerate.classList.add('loading');
-  el.btnGenerateLabel.textContent = 'יוצר סיפור…';
-  showLoadingOverlay('יוצרים סיפור קסום…');
-  try {
-    currentStory = await api<Story>(`/stories/${currentStory.id}/generate`, {
-      method: 'POST',
-      body: JSON.stringify({ length, generateImages }),
-    });
-    renderStory();
-    byId('tab-create').scrollTo({ top: 0 });
-    if (currentStory.imagesPending) pollIllustrations(currentStory.id);
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 422) {
-      showToast('חסרות דמויות: ' + (err.body.missing || []).map((c) => CATEGORY_LABELS[c]).join(', '));
-    } else {
-      showToast((err as Error).message);
+// One wait before the story instead of an empty picture on its first page. The pages after it are
+// drawn while this one is being read. Gives up quietly: the book opens without the picture.
+async function waitForFirstPicture(story: Story): Promise<void> {
+  showLoadingOverlay('מציירים את הציור הראשון…');
+  const deadline = Date.now() + FIRST_PICTURE_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const res = await api<IllustrationsResponse>(`/stories/${story.id}/images`);
+      if (res.status === 'none') return;
+      story.images = res.images;
+      story.imagesPending = res.status === 'pending';
+      if (res.images[0] || !story.imagesPending) return;
+    } catch {
+      // the next round tries again
     }
-  } finally {
-    el.btnGenerate.removeAttribute('aria-busy');
-    el.btnGenerate.classList.remove('loading');
-    el.btnGenerateLabel.textContent = 'צור סיפור';
-    hideLoadingOverlay();
-    renderStory();
+    await new Promise((resolve) => setTimeout(resolve, FIRST_PICTURE_POLL_MS));
   }
 }
 
-function abandonStory(): void {
-  stopIllustrationPolling();
-  currentStory = null;
-  renderStory();
+async function createStory(): Promise<void> {
+  el.btnWizardNext.disabled = true;
+  showLoadingOverlay('הסיפור נכתב…');
+  try {
+    const { id } = await api<Story>('/stories', { method: 'POST' });
+    for (const { uid, name } of picked) {
+      const added = await api<AddFigureResult>(`/stories/${id}/figures`, {
+        method: 'POST',
+        body: JSON.stringify({ uid }),
+      });
+      if (!added.recognized) {
+        // the deck changed under us (e.g. deleted from another device)
+        picked = picked.filter((f) => f.uid !== uid);
+        await loadDeck();
+        showStep(0);
+        return showToast(`${name} כבר לא כאן`);
+      }
+    }
+    const story = await api<Story>(`/stories/${id}/generate`, {
+      method: 'POST',
+      body: JSON.stringify({
+        length: settings.length,
+        generateImages: settings.images,
+      }),
+    });
+    if (story.imagesPending) await waitForFirstPicture(story);
+    closeWizard();
+    openBook(story);
+  } catch {
+    showToast('הסיפור לא נכתב, נסו שוב');
+  } finally {
+    hideLoadingOverlay();
+    if (!el.wizard.classList.contains('hidden')) syncWizard();
+  }
 }
 
 async function loadHistory(): Promise<void> {
@@ -872,40 +924,17 @@ async function toggleFavorite(storyId: string, favorite: boolean): Promise<void>
   }
 }
 
-// a story opened from history is shown in place of the list, inside the History tab - it never
-// touches currentStory, so a story half-built on the create tab is left exactly as it was
-let openHistoryId: string | null = null;
-let historyListScrollTop = 0;
-
 async function openHistoryStory(id: string): Promise<void> {
-  let story: Story;
   try {
-    story = await api<Story>(`/stories/${id}`);
+    const [story, art] = await Promise.all([
+      api<Story>(`/stories/${id}`),
+      api<IllustrationsResponse>(`/stories/${id}/images`),
+    ]);
+    if (art.status === 'pending') Object.assign(story, { images: art.images, imagesPending: true });
+    openBook(story);
   } catch (err) {
     showToast((err as Error).message);
-    return;
   }
-  openHistoryId = id;
-  historyListScrollTop = el.tabHistory.scrollTop;
-  renderStoryPage(el.historyStory, story);
-  el.historyList.classList.add('hidden');
-  el.historyDetail.classList.remove('hidden');
-  el.tabHistory.scrollTop = 0;
-  el.btnHistoryBack.focus();
-}
-
-function closeHistoryStory(): void {
-  el.historyDetail.classList.add('hidden');
-  el.historyList.classList.remove('hidden');
-  el.historyStory.innerHTML = '';
-  el.tabHistory.scrollTop = historyListScrollTop;
-  // looked up by id rather than kept as a node - the list may have been rebuilt meanwhile
-  if (openHistoryId) {
-    el.historyList
-      .querySelector<HTMLElement>(`.history-item[data-id="${CSS.escape(openHistoryId)}"] .history-open`)
-      ?.focus({ preventScroll: true });
-  }
-  openHistoryId = null;
 }
 
 document.querySelectorAll<HTMLButtonElement>('.nav-btn').forEach((btn) => {
@@ -918,30 +947,35 @@ document.querySelectorAll<HTMLButtonElement>('.nav-btn').forEach((btn) => {
     btn.classList.add('active');
     btn.setAttribute('aria-selected', 'true');
     byId(`tab-${btn.dataset.tab}`).classList.add('active');
-    if (btn.dataset.tab === 'history') {
-      if (openHistoryId) closeHistoryStory(); // the tab itself is the way back to the list
-      loadHistory();
-    }
+    if (btn.dataset.tab === 'history') void loadHistory();
   });
 });
 
-el.btnNewStory.addEventListener('click', newStory);
-el.btnAbandon.addEventListener('click', abandonStory);
-el.btnRestartAfter.addEventListener('click', abandonStory);
-el.btnGenerate.addEventListener('click', generateStory);
+el.btnNewStory.addEventListener('click', () => openWizard(0));
+el.btnSurprise.addEventListener('click', surprise);
+el.btnWizardBack.addEventListener('click', () => (step === 0 ? closeWizard() : showStep(step - 1)));
+el.btnWizardNext.addEventListener('click', () => (step === STEPS.length ? createStory() : showStep(step + 1)));
+el.imagesChoice.querySelectorAll<HTMLButtonElement>('.picture-btn').forEach((btn) => {
+  btn.addEventListener('click', () => changeSettings({ images: btn.dataset.images === 'yes' }));
+});
+el.btnBookClose.addEventListener('click', closeBook);
+el.btnBookPrev.addEventListener('click', () => goToSlide(bookSlide - 1));
+el.btnBookNext.addEventListener('click', () => goToSlide(bookSlide + 1));
+el.btnBookFavorite.addEventListener('click', async () => {
+  if (!bookStory) return;
+  const favorite = !bookStory.favorite;
+  await toggleFavorite(bookStory.id, favorite);
+  if (bookStory) bookStory.favorite = favorite;
+  syncFavorite();
+});
 el.btnAddFigure.addEventListener('click', openNewFigureModal);
-el.btnHistoryBack.addEventListener('click', closeHistoryStory);
 el.newFigureForm.addEventListener('submit', submitNewFigure);
 el.btnCancelNewFigure.addEventListener('click', closeNewFigureModal);
 el.newFigureModal.addEventListener('click', (event) => {
   if (event.target === el.newFigureModal) closeNewFigureModal();
 });
-el.btnConfirmFigurePicker.addEventListener('click', confirmFigurePicker);
-el.figurePickerModal.addEventListener('click', (event) => {
-  if (event.target === el.figurePickerModal) closeFigurePickerModal();
-});
 el.lengthSegmented.querySelectorAll<HTMLButtonElement>('.segmented-btn').forEach((btn) => {
-  btn.addEventListener('click', () => selectLength(btn));
+  btn.addEventListener('click', () => changeSettings({ length: btn.dataset.length as StoryLength }));
 });
 
 async function loadVersion(): Promise<void> {
@@ -955,4 +989,4 @@ async function loadVersion(): Promise<void> {
 
 loadDeck();
 loadVersion();
-renderStory();
+syncSettings();

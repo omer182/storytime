@@ -1,6 +1,6 @@
 # Storytime server
 
-Pick a cast, get a Hebrew bedtime story (and optionally three illustrations), via OpenAI or Claude. Also serves the `../ui` frontend as static files.
+Pick a cast, get a Hebrew bedtime story (and optionally an illustration for every page), via OpenAI or Claude. Also serves the `../ui` frontend as static files.
 
 ## Flow
 
@@ -13,8 +13,8 @@ Pick a cast, get a Hebrew bedtime story (and optionally three illustrations), vi
    A figure's `uid` is just its unique id in the deck. It is normalized (uppercased, spaces/colons/dashes stripped - see `src/utils/uid.ts`) before it is looked up.
 
    `DELETE /api/stories/:id/figures/:entryId` takes a figure back out of the cast.
-3. `POST /api/stories/:id/generate` `{ length?, generateImages? }` -> requires at least one figure each of category `character`, `location`, `mood` (`object` is optional). Missing ones come back as `422 { missing: [...] }`. `length` (`short` | `medium` | `long`, default `medium`) controls the target word count. `generateImages` (default `true`) is a per-story opt-out of illustrations - still requires `GENERATE_IMAGES=true` and `OPENAI_API_KEY` server-side to do anything. On success, calls the configured LLM and saves the story text plus a short auto-generated `title` (the LLM is asked for a title on the first line, parsed off before saving - see `splitTitleAndBody` in `src/services/storyService.ts`; falls back to no title if the model doesn't follow that shape). The response returns as soon as the text is written, with `imagesPending: true` if illustrations are on - see [Illustrations](#illustrations).
-4. `GET /api/stories/:id/images` -> `{ status: "pending" | "done" | "none", images: (string | null)[] }`, polled by the client while illustrations render; each entry is the URL of a saved scene (`null` = not ready yet / couldn't be drawn). `GET /api/stories/:id/images/<0|1|2|cover>.webp` serves the saved files themselves.
+3. `POST /api/stories/:id/generate` `{ length?, generateImages? }` -> requires at least one figure each of category `character`, `location`, `mood` (`object` is optional). Missing ones come back as `422 { missing: [...] }`. `length` (`short` | `medium` | `long`, default `medium`) is 6, 9 or 13 pages. `generateImages` (default `true`) is a per-story opt-out of illustrations - still requires `GENERATE_IMAGES=true` and `OPENAI_API_KEY` server-side to do anything. The response has `title`, `pages` and `storyText` (the pages joined), and returns as soon as the text is written, with `imagesPending: true` if illustrations are on. The model separates title and pages with `===` lines (`src/llm/storyParser.ts`); an unreadable answer is asked for once more, then fails with 502.
+4. `GET /api/stories/:id/images` -> `{ status: "pending" | "done" | "none", images: (string | null)[] }`, polled by the client while illustrations render; each entry is the URL of a saved scene (`null` = not ready yet / couldn't be drawn). `GET /api/stories/:id/images/<page index|cover>.webp` serves the saved files themselves.
 5. `GET /api/stories/:id` -> story + figures + text, plus `images` (scene URLs) once the story's illustrations are saved
 6. `GET /api/stories` -> history list (generated stories only - a story still being collected, or abandoned mid-way, does not show up here), each with a `coverUrl` (`null` when the story has no illustrations)
 7. `PATCH /api/stories/:id/favorite` `{ favorite: boolean }` -> mark or unmark a story as a favorite (reflected in `GET /api/stories` and `GET /api/stories/:id`)
@@ -66,13 +66,13 @@ This ships with **SQLite** (`better-sqlite3`), not a separate database server �
 **Option B - build from the git repo directly in Portainer:**
 
 1. Portainer → **Stacks** → **Add stack** → **Repository**, point it at this repo. Leave the compose path as `docker-compose.yml` (it's at the repo root, using `build:` against `server/Dockerfile`).
-2. Add `OPENAI_API_KEY` as a stack environment variable in Portainer's UI — the compose file reads it via `${OPENAI_API_KEY}`. The compose file pins `LLM_PROVIDER=openai` and `LLM_MODEL=gpt-4.1`; edit those lines (and add `ANTHROPIC_API_KEY`) if you want Claude to write the stories instead.
+2. Add `OPENAI_API_KEY` as a stack environment variable in Portainer's UI — the compose file reads it via `${OPENAI_API_KEY}`. The compose file pins `LLM_PROVIDER=openai` and `LLM_MODEL=gpt-6.2-sol`; edit those lines (and add `ANTHROPIC_API_KEY`) if you want Claude to write the stories instead.
 
 **Either way, the data volume:** `./server/data:/app/server/data` is a **bind mount to a path relative to the stack's working directory** (wherever Portainer keeps the stack's files on the host). That's fine as-is — Portainer keeps that directory stable across redeploys/updates of the same stack, so the db file survives. If you'd rather pin it to a specific host path (e.g. a NAS share you back up separately), change that line to an absolute host path, e.g. `/volume1/docker/storytime/data:/app/server/data`. Redeploying the stack (pulling a new image, or rebuilding) does **not** touch the volume, so story history survives every update — only deleting the underlying host folder would lose it.
 
 ## Managing the deck
 
-The deck of figures (characters, places, moods, objects) lives in the `figures` table in SQLite, not a file — so it persists across redeploys via the same volume as story history, and doesn't need a code change or restart to edit. The starter deck is bundled in `src/data/figures.json`; on boot, any starter figure that has never been seeded into this database is added, and anything already seeded is left alone - so a figure you renamed or deleted in the UI stays that way, while newly shipped starter figures still reach an old database.
+The deck of figures (characters, places, moods, objects) lives in the `figures` table in SQLite, not a file — so it persists across redeploys via the same volume as story history, and doesn't need a code change or restart to edit. The starter deck is bundled in `src/data/figures.json`; on boot, any starter figure that has never been seeded into this database is added, and anything already seeded is left alone - so a figure you renamed or deleted in the UI stays that way, while newly shipped starter figures still reach an old database. A starter figure that was redone carries its old name in `was`: a database still holding that old name gets the new name and description on boot.
 
 The **"דמויות" (Figures)** tab in the UI lists everything currently in the deck. Its **"＋ הוסיפו דמות חדשה"** button opens a small form - category, name, optional description - and the new figure shows up in the cast picker straight away. Each row also has a delete button for retiring a figure.
 
@@ -83,7 +83,7 @@ POST /api/figures
 { "name": "דוב ישנוני", "category": "character", "description": "דוב גדול ועדין שאוהב לישון" }
 ```
 
-`category` is one of `character`, `location`, `mood`, `object`. The response includes the generated `uid` (shown in small type under each figure's name in the Figures tab). You can also pass your own `uid` - any unique string - which is how you update an existing figure's details.
+`category` is one of `character`, `location`, `mood`, `object`. The response includes the generated `uid`. You can also pass your own `uid` - any unique string - which is how you update an existing figure's details.
 
 **Thumbnails.** A figure's picture in the picker is `ui/figure-images/<NORMALIZED-UID>.jpg` (or `.png`), where the normalized uid is uppercase with no dashes (`BEAR-01` -> `BEAR01.jpg`). A figure with no image shows its category's emoji instead - so a figure you add from the UI works straight away, and gets a picture only if you drop a file named after its uid into that folder.
 
@@ -93,11 +93,12 @@ POST /api/figures
 |---|---|---|
 | `PORT` | `3000` | |
 | `LLM_PROVIDER` | `openai` | `openai` \| `anthropic` \| `mock` |
-| `LLM_MODEL` | `gpt-4.1` | follows the storytelling brief closely and answers in ~10s. Set to a Claude model (e.g. `claude-haiku-4-5-20251001`) when `LLM_PROVIDER=anthropic` |
+| `LLM_MODEL` | `gpt-6.2-sol` | keeps to the page count and answers in ~12s. Set to a Claude model (e.g. `claude-haiku-4-5-20251001`) when `LLM_PROVIDER=anthropic` |
 | `OPENAI_API_KEY` | — | required when `LLM_PROVIDER=openai`, **and** required for illustrations regardless of `LLM_PROVIDER` (Claude has no image generation) |
 | `ANTHROPIC_API_KEY` | — | required when `LLM_PROVIDER=anthropic` |
 | `GENERATE_IMAGES` | `true` | set `false` to turn off illustrations even when `OPENAI_API_KEY` is set |
-| `IMAGE_MODEL` | `gpt-image-1.5` | the image model used for the 3 illustrations |
+| `IMAGE_MODEL` | `gpt-image-2.6-flare` | the image model used for the illustrations |
+| `SCENE_PROMPT_MODEL` | `gpt-6-luna` | the OpenAI model that writes the drawing instruction for each page |
 | `IMAGE_QUALITY` | `low` | `low` \| `medium` \| `high`. `low` renders in about half the time and costs less per image; `medium` gives a flatter, softer storybook look for more money and time |
 | `DB_PATH` | `server/data/stories.db` | |
 | `IMAGES_PATH` | `images/` next to `DB_PATH` | where story illustrations are saved - see [Illustrations](#illustrations) |
@@ -116,15 +117,15 @@ In Portainer, this all lands in the container's stdout, so **Containers → stor
 
 ## Illustrations
 
-`POST /api/stories/:id/generate` optionally generates 3 illustrations alongside the story text (`src/llm/imageProvider.ts`), gated on `GENERATE_IMAGES` and an `OPENAI_API_KEY` being set - independent of `LLM_PROVIDER`, since only OpenAI's image API is wired up. With `LLM_PROVIDER=mock` an offline stand-in (`src/llm/mockImageProvider.ts`) draws solid-colour placeholders instead, so tests and local runs cover the whole save-and-serve path without a network call.
+`POST /api/stories/:id/generate` optionally draws one illustration per page (up to 5 at a time, in reading order) (`src/llm/imageProvider.ts`), gated on `GENERATE_IMAGES` and an `OPENAI_API_KEY` being set - independent of `LLM_PROVIDER`, since only OpenAI's image API is wired up. With `LLM_PROVIDER=mock` an offline stand-in (`src/llm/mockImageProvider.ts`) draws solid-colour placeholders instead, so tests and local runs cover the whole save-and-serve path without a network call.
 
-1. The full generated story text and cast are sent to `gpt-4o`, which writes exactly 3 English image prompts (opening / a key middle moment / ending). The prompt requires every prompt to stick to characters and settings that literally appear in the story (no invented characters), to describe each recurring character's concrete appearance the same way every time (so they read as the same character across the 3 images), to end with an identical fixed style instruction ("Disney/Pixar-style 2D animated..."), and to never include any text, letters, or speech bubbles in the image.
-2. The 3 images are generated **in parallel** via `IMAGE_MODEL` - this is what keeps a 3-image story to ~17s instead of ~50s+ sequential.
-3. `POST /generate` does **not** wait for them. It returns the story text as soon as it is written (~9s) with `imagesPending: true`, and the illustrations keep rendering in the background; the client polls `GET /api/stories/:id/images` until `status` is `done`, and each scene is reported as it lands.
-4. A scene the safety system refuses walks a retry ladder (same prompt again, a wholesomeness clause, an LLM rewrite that de-brands the characters, and finally a characters-free view of the setting) before that one scene is given up on as `null`. The other two are unaffected.
-5. Each scene is **saved to disk as it lands** (`src/services/illustrationStore.ts`): `<IMAGES_PATH>/<storyId>/0.webp`, `1.webp`, `2.webp` (1024×1024 WebP, about 120KB each), plus a 384px-wide `cover.webp` (~20KB) made from the first scene that succeeded, for the history list - roughly 380KB per illustrated story. The default `IMAGES_PATH` sits next to the db, on the same mounted data volume, so pictures survive restarts and redeploys. The `stories.images` column records which files were saved, and is written only once they are all in place; if that write fails, the files are removed rather than left behind. It is also cleared when a story is regenerated, so new text never shows the old pictures. The polling job itself is memory-only (15 minute TTL): a restart mid-render leaves that story text-only. Stories generated before illustrations were saved stay text-only.
+1. The pages and cast are sent to `SCENE_PROMPT_MODEL`, which writes one English image prompt per page. It first fixes how each character looks. The prompt requires every picture to stick to characters and settings that literally appear in the story, to repeat each character's look in the same words, to end with an identical style instruction, and to never include any text. A starter figure's `look` in `figures.json` describes its card art, so the book shows the same character the reader picked.
+2. The images are generated via `IMAGE_MODEL`, up to 5 at a time in reading order. The story is streamed, and its first page is drawn as soon as that page is written, while the model is still writing the rest. The next two pages then get their prompts, and after them all the others; each round is given the earlier prompts so the characters keep their look.
+3. `POST /generate` does **not** wait for them. It returns the story text as soon as it is written (~9s) with `imagesPending: true`, and the illustrations keep rendering in the background; the client polls `GET /api/stories/:id/images` until `status` is `done`, and each scene is reported as it lands. After creating a story the client opens the book once its first picture is ready.
+4. A scene the safety system refuses walks a retry ladder (same prompt again, a wholesomeness clause, an LLM rewrite that de-brands the characters, and finally a characters-free view of the setting) before that one scene is given up on as `null`. The other pages are unaffected.
+5. Each scene is **saved to disk as it lands** (`src/services/illustrationStore.ts`): `<IMAGES_PATH>/<storyId>/0.webp`, `1.webp`, ... one per page (1024×1024 WebP, about 120KB each), plus a 384px-wide `cover.webp` (~20KB) made from the first scene that succeeded, for the history list - roughly 1.1MB for a 9-page book. The default `IMAGES_PATH` sits next to the db, on the same mounted data volume, so pictures survive restarts and redeploys. The `stories.images` column records which files were saved, and is written only once they are all in place; if that write fails, the files are removed rather than left behind. It is also cleared when a story is regenerated, so new text never shows the old pictures. The polling job itself is memory-only (15 minute TTL): a restart mid-render leaves that story text-only. Stories generated before illustrations were saved stay text-only.
 
-Consistency isn't perfect - each image call is independent, so minor drift (e.g. a character's color) can happen between the 3 images despite the repeated description.
+Consistency isn't perfect - each image call is independent, so minor drift (e.g. a character's color) can happen between pages despite the repeated description.
 
 ### Reference photos (illustrating a real place)
 

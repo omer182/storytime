@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="theme-color" content="#140d09" />
+<meta name="theme-color" content="#171d38" />
 <title>זמן סיפור</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -36,8 +36,11 @@
             <span class="glyph-icon" style="animation-delay: 14.4s">🦕</span>
             <span class="glyph-icon" style="animation-delay: 16.8s">👸</span>
           </div>
-          <p class="empty-sub">התחילו סיפור חדש והזמינו את הדמויות שלכם להרפתקה</p>
-          <button id="btn-new-story" class="primary large">✦ התחל סיפור חדש ✦</button>
+          <p class="empty-sub">מי יוצא הלילה להרפתקה?</p>
+          <div class="home-actions">
+            <button id="btn-new-story" class="primary large">✦ סיפור חדש ✦</button>
+            <button id="btn-surprise" class="large secondary"><span aria-hidden="true">🎲</span> הפתיעו אותי</button>
+          </div>
           <p class="empty-credit" dir="ltr">Built by Rio · <a href="https://ko-fi.com/riothefirst" target="_blank" rel="noopener noreferrer">☕ Show your support</a></p>
 
           <div class="empty-hero" aria-hidden="true">
@@ -45,42 +48,31 @@
           </div>
         </div>
 
-        <div id="active-story" class="hidden">
-          <div id="generated-story-wrap" class="reading-view hidden">
-            <div id="generated-story-page"></div>
-            <button id="btn-restart-after" class="primary large">✦ סיפור חדש ✦</button>
-          </div>
+        <div id="wizard" class="wizard hidden">
+          <ol id="wizard-dots" class="wizard-dots" aria-hidden="true"></ol>
+          <h2 id="wizard-title" tabindex="-1"></h2>
+          <p id="wizard-hint" class="hint"></p>
+          <div id="wizard-grid" class="card-grid"></div>
 
-          <div id="deck-section">
-            <div id="story-options" class="deck-group options-row">
-              <div class="deck-group-label">אורך הסיפור</div>
-              <div class="deck-group-controls">
-                <div id="length-segmented" class="segmented" role="radiogroup" aria-label="אורך הסיפור">
-                  <button type="button" class="segmented-btn" data-length="short">קצר</button>
-                  <button type="button" class="segmented-btn active" data-length="medium">בינוני</button>
-                  <button type="button" class="segmented-btn" data-length="long">ארוך</button>
-                </div>
-                <label class="option-toggle">
-                  <span class="option-label">כולל תמונות <span class="title-spark" aria-hidden="true">✦</span></span>
-                  <span class="switch">
-                    <input type="checkbox" id="include-images" autocomplete="off" />
-                    <span class="switch-track" aria-hidden="true"></span>
-                  </span>
-                </label>
+          <div id="wizard-finish" class="wizard-finish hidden">
+            <div id="wizard-cast" class="cast-row"></div>
+            <div class="finish-options">
+              <div id="length-segmented" class="segmented" role="radiogroup" aria-label="אורך הסיפור">
+                <button type="button" class="segmented-btn" role="radio" data-length="short">קצר</button>
+                <button type="button" class="segmented-btn" role="radio" data-length="medium">בינוני</button>
+                <button type="button" class="segmented-btn" role="radio" data-length="long">ארוך</button>
+              </div>
+              <div id="images-choice" class="picture-choice" role="radiogroup" aria-label="ציורים בסיפור">
+                <button type="button" class="picture-btn" role="radio" data-images="yes"><span class="picture-icon" aria-hidden="true">🎨</span>עם ציורים</button>
+                <button type="button" class="picture-btn" role="radio" data-images="no"><span class="picture-icon" aria-hidden="true">📖</span>רק מילים</button>
               </div>
             </div>
-
-            <div id="deck"></div>
           </div>
         </div>
       </section>
 
       <section id="tab-history" class="tab-panel" role="tabpanel" aria-labelledby="nav-history">
         <div id="history-list" class="history-grid"></div>
-        <div id="history-detail" class="reading-view hidden">
-          <button type="button" id="btn-history-back" class="text-btn back-btn">→ חזרה להיסטוריה</button>
-          <div id="history-story"></div>
-        </div>
       </section>
 
       <section id="tab-manage" class="tab-panel" role="tabpanel" aria-labelledby="nav-manage">
@@ -91,13 +83,9 @@
       </section>
     </main>
 
-    <div id="generate-bar" class="generate-bar hidden">
-      <button id="btn-abandon" class="text-btn">בטל סיפור זה</button>
-      <button id="btn-generate" class="primary large" disabled>
-        <span class="btn-spinner" aria-hidden="true"></span>
-        <span class="btn-icon" aria-hidden="true">📖</span>
-        <span id="btn-generate-label">צור סיפור</span>
-      </button>
+    <div id="wizard-bar" class="wizard-bar hidden">
+      <button type="button" id="btn-wizard-back" class="secondary">→ חזרה</button>
+      <button type="button" id="btn-wizard-next" class="primary large"></button>
     </div>
 
     <nav class="bottom-nav" role="tablist" aria-label="ניווט ראשי">
@@ -110,7 +98,7 @@
           <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8"/>
           <path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span>היסטוריה</span>
+        <span>הספרים שלי</span>
       </button>
       <button id="nav-manage" class="nav-btn" data-tab="manage" role="tab" aria-selected="false" aria-controls="tab-manage">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true">
@@ -176,12 +164,16 @@
     </div>
   </div>
 
-  <div id="figure-picker-modal" class="modal-overlay hidden">
-    <div class="modal figure-picker" role="dialog" aria-modal="true" aria-labelledby="figure-picker-title">
-      <h2 id="figure-picker-title"></h2>
-      <p id="figure-picker-hint" class="hint"></p>
-      <div id="figure-picker-grid" class="figure-picker-grid"></div>
-      <button type="button" id="btn-confirm-figure-picker" class="primary large">✦ אישור ✦</button>
+  <div id="book" class="book hidden" role="dialog" aria-modal="true" aria-labelledby="book-title">
+    <div class="book-top">
+      <button type="button" id="btn-book-close" class="round-btn" aria-label="סגירת הספר">✕</button>
+      <button type="button" id="btn-book-favorite" class="round-btn favorite-btn" aria-label="סמן כמועדף">☆</button>
+    </div>
+    <div id="book-track" class="book-track" tabindex="0" aria-label="עמודי הספר"></div>
+    <div class="book-nav">
+      <button type="button" id="btn-book-prev" class="round-btn" aria-label="לעמוד הקודם">→</button>
+      <span id="book-counter" class="book-counter" aria-live="polite"></span>
+      <button type="button" id="btn-book-next" class="round-btn" aria-label="לעמוד הבא">←</button>
     </div>
   </div>
 

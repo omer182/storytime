@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
 import sharp from 'sharp';
@@ -40,7 +41,7 @@ test('cover is 384 wide', async () => {
   const id = await generatedStoryId();
   await store.saveScene(id, 0, await webpDataUrl());
   await store.saveCover(id, 0);
-  const meta = await sharp(path.join(imagesPath, id, 'cover.webp')).metadata();
+  const meta = await sharp(fs.readFileSync(path.join(imagesPath, id, 'cover.webp'))).metadata();
   assert.equal(meta.width, 384);
 });
 

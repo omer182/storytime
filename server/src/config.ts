@@ -11,6 +11,7 @@ export interface Config {
   openaiApiKey: string;
   generateImages: boolean;
   imageModel: string;
+  scenePromptModel: string;
   imageQuality: 'low' | 'medium' | 'high';
   dbPath: string;
   imagesPath: string;
@@ -31,13 +32,15 @@ const dbPath = process.env.DB_PATH
 const config: Config = {
   port: parseInt(process.env.PORT || '3000', 10) || 3000,
   llmProvider: process.env.LLM_PROVIDER || 'openai',
-  llmModel: process.env.LLM_MODEL || 'gpt-4.1',
+  llmModel: process.env.LLM_MODEL || 'gpt-6.2-sol',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   // illustrations always go through OpenAI's image API regardless of LLM_PROVIDER -
   // Claude has no image generation - so this only takes effect when OPENAI_API_KEY is set
   generateImages: (process.env.GENERATE_IMAGES ?? 'true') === 'true',
-  imageModel: process.env.IMAGE_MODEL || 'gpt-image-1.5',
+  imageModel: process.env.IMAGE_MODEL || 'gpt-image-2.6-flare',
+  // turns a story into one drawing instruction per page
+  scenePromptModel: process.env.SCENE_PROMPT_MODEL || 'gpt-6-luna',
   // 'low' renders in roughly half the time (~11s vs ~21s per image) and costs less, which is
   // what the illustrations ship at; 'medium' gives a flatter, softer storybook look for more
   // money and time. Anything unrecognized falls back to 'low'.

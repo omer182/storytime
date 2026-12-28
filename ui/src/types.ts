@@ -26,7 +26,10 @@ export interface Story {
   generatedAt: string | null;
   favorite: boolean;
   figures: StoryFigureEntry[];
-  // URLs of the story's saved illustrations, in story order (null: that scene couldn't be drawn).
+  // picture-book pages - absent on stories written before books had pages
+  pages?: string[];
+  // URLs of the story's saved illustrations, one per page (opening/middle/ending on a story
+  // without pages); null: that page couldn't be drawn.
   // Absent for a story without pictures, or while they are still rendering
   images?: (string | null)[];
   // true while the illustrations are still rendering server-side - the client polls

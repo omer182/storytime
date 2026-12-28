@@ -8,7 +8,7 @@ services:
     environment:
       - PORT=3000
       - LLM_PROVIDER=openai
-      - LLM_MODEL=gpt-4.1
+      - LLM_MODEL=gpt-6.2-sol
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - GENERATE_IMAGES=${GENERATE_IMAGES:-true}

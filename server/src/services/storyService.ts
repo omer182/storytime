@@ -5,6 +5,7 @@ import logger from '../logger';
 import * as figureService from './figureService';
 import { getProvider } from '../llm';
 import { buildPrompt } from '../llm/promptBuilder';
+import { ParsedStory, parseFirstPage, parseStory } from '../llm/storyParser';
 import * as imageProvider from '../llm/imageProvider';
 import * as mockImageProvider from '../llm/mockImageProvider';
 import {
@@ -17,7 +18,17 @@ import {
   sceneUrls,
   setStoryImages,
 } from './illustrationStore';
-import { Category, Figure, Story, StoryFigureEntry, StorySummary, StoryStatus, StoryLength } from '../types';
+import {
+  Category,
+  Figure,
+  LLMPrompt,
+  Story,
+  StoryBook,
+  StoryFigureEntry,
+  StoryLength,
+  StoryStatus,
+  StorySummary,
+} from '../types';
 
 const REQUIRED_CATEGORIES: Category[] = ['character', 'location', 'mood'];
 const RECENT_HISTORY_LIMIT = 3;
@@ -39,7 +50,7 @@ const IMAGE_JOB_TTL_MS = 15 * 60 * 1000;
 function pruneImageJobs(): void {
   const cutoff = Date.now() - IMAGE_JOB_TTL_MS;
   for (const [id, job] of imageJobs) {
-    if (job.updatedAt < cutoff) imageJobs.delete(id);
+    if (job.status === 'done' && job.updatedAt < cutoff) imageJobs.delete(id);
   }
 }
 
@@ -57,6 +68,7 @@ interface StoryRow {
   generated_at: string | null;
   favorite: number;
   images: string | null;
+  book: string | null;
 }
 
 interface StoryFigureRow {
@@ -83,14 +95,26 @@ const listFiguresForStoryStmt = db.prepare(
 const deleteFigureStmt = db.prepare('DELETE FROM story_figures WHERE id = ? AND story_id = ?');
 const setGeneratedStmt = db.prepare(
   // new text means the old pictures no longer belong to it
-  "UPDATE stories SET status = 'generated', story_text = ?, title = ?, generated_at = ?, images = NULL WHERE id = ?"
+  "UPDATE stories SET status = 'generated', story_text = ?, title = ?, generated_at = ?, book = ?, images = NULL WHERE id = ?"
 );
 const recentGeneratedStmt = db.prepare(
-  "SELECT story_text FROM stories WHERE status = 'generated' ORDER BY generated_at DESC LIMIT ?"
+  "SELECT title, story_text FROM stories WHERE id != ? AND status = 'generated' ORDER BY generated_at DESC LIMIT ?"
 );
+
+function parseBook(raw: string | null): StoryBook | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as StoryBook;
+  } catch {
+    return null;
+  }
+}
+
+const pagesToText = (pages: string[]) => pages.join('\n\n');
 
 function rowToStory(row: StoryRow, figures: StoryFigureRow[]): Story {
   const recorded = parseStoryImages(row.images);
+  const book = parseBook(row.book);
   return {
     id: row.id,
     status: row.status,
@@ -106,6 +130,7 @@ function rowToStory(row: StoryRow, figures: StoryFigureRow[]): Story {
       addedAt: f.added_at,
       entryId: f.id,
     })),
+    ...(book && { pages: book.pages }),
     ...(recorded && { images: sceneUrls(row.id, recorded) }),
   };
 }
@@ -205,22 +230,6 @@ export function removeFigure(storyId: string, entryId: string | number): boolean
   return removed;
 }
 
-// the LLM is asked to put a short title on the first line, a blank line, then the story body.
-// Falls back to no title (whole response as body) if that shape isn't there - a model
-// occasionally ignores the instruction, and a wrongly-split title would corrupt the story text.
-function splitTitleAndBody(raw: string): { title: string | null; body: string } {
-  const trimmed = raw.trim();
-  const firstBreak = trimmed.indexOf('\n');
-  if (firstBreak === -1) return { title: null, body: trimmed };
-
-  const firstLine = trimmed.slice(0, firstBreak).trim();
-  const rest = trimmed.slice(firstBreak + 1).trim();
-  if (!firstLine || firstLine.length > 60 || !rest) {
-    return { title: null, body: trimmed };
-  }
-  return { title: firstLine, body: rest };
-}
-
 function missingRequiredCategories(figures: StoryFigureEntry[]): Category[] {
   const present = new Set(figures.map((f) => f.category));
   return REQUIRED_CATEGORIES.filter((cat) => !present.has(cat));
@@ -235,6 +244,29 @@ export interface GenerateResult {
 export interface GenerateOptions {
   length?: StoryLength;
   generateImages?: boolean;
+}
+
+// descriptions live on the figures table rather than the story row, so look them up here and hand
+// them to both the storyteller and the illustrator - that is what makes a figure like
+// "חדר הילדים" come out as that actual room instead of an invented one
+function describeFigures(figures: StoryFigureEntry[]): StoryFigureEntry[] {
+  return figures.map((f) => {
+    const description = figureService.resolveFigure(f.uid)?.description;
+    return { ...f, ...(description && { description }), look: figureService.figureLook(f.uid) };
+  });
+}
+
+const WRITE_ATTEMPTS = 2;
+
+// asks the model again when its answer can't be read as a story, before giving up on it
+async function writeStory(prompt: LLMPrompt, onText?: (soFar: string) => void): Promise<ParsedStory> {
+  for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
+    const raw = await getProvider().generateStory(prompt, onText);
+    const story = parseStory(raw);
+    if (story.pages.length > 0) return story;
+    logger.warn({ attempt, chars: raw.length }, 'story answer was not in the expected shape');
+  }
+  throw new Error('the storyteller did not return a readable story');
 }
 
 export async function generateStory(
@@ -257,116 +289,138 @@ export async function generateStory(
   const wantsImages = options.generateImages !== false; // opt-out, not opt-in - default true
 
   const log = logger.child({ storyId, llmProvider: config.llmProvider, llmModel: config.llmModel });
-  const overallStart = Date.now();
+  const start = Date.now();
   log.info({ figureCount: story.figures.length, length, wantsImages }, 'generating story: starting');
 
-  const recentRows = recentGeneratedStmt.all(RECENT_HISTORY_LIMIT) as { story_text: string | null }[];
-  const recentHistory = recentRows.map((r) => r.story_text).filter((t): t is string => Boolean(t));
+  const recentRows = recentGeneratedStmt.all(storyId, RECENT_HISTORY_LIMIT) as {
+    title: string | null;
+    story_text: string | null;
+  }[];
+  const recent = recentRows.flatMap((r) => (r.story_text ? [{ title: r.title, text: r.story_text }] : []));
 
-  // descriptions live on the figures table rather than the story row, so look them up once here
-  // and hand them to both the storyteller and the illustrator - that is what makes a figure like
-  // "חדר הילדים" come out as that actual room instead of an invented one
-  const describedFigures: StoryFigureEntry[] = story.figures.map((f) => {
-    const description = figureService.resolveFigure(f.uid)?.description;
-    return description ? { ...f, description } : f;
-  });
+  const figures = describeFigures(story.figures);
+  const illustrator = wantsImages ? getIllustrator() : null;
+  // the first picture is started as soon as its page is written, while the story goes on
+  let opening: imageProvider.OpeningScene | null = null;
+  const onText = (soFar: string) => {
+    if (!illustrator || opening) return;
+    const page = parseFirstPage(soFar);
+    if (page) opening = illustrator.drawOpening(page, figures);
+  };
+  const { title, pages } = await writeStory(buildPrompt(figures, { recent, length }), onText);
+  const book: StoryBook = { pages };
 
-  const prompt = buildPrompt(describedFigures, recentHistory, length);
-  const provider = getProvider();
-  const textStart = Date.now();
-  const rawText = await provider.generateStory(prompt);
-  const { title, body: storyText } = splitTitleAndBody(rawText);
-  log.info({ durationMs: Date.now() - textStart, chars: storyText.length, title }, 'story text generated');
+  setGeneratedStmt.run(pagesToText(pages), title, new Date().toISOString(), JSON.stringify(book), storyId);
+  imageJobs.delete(storyId); // a render of the previous text no longer belongs to this story
+  log.info({ durationMs: Date.now() - start, pages: pages.length, title }, 'story text generated');
 
-  const generatedAt = new Date().toISOString();
-  setGeneratedStmt.run(storyText, title, generatedAt, storyId);
+  return illustrator ? withIllustrations(storyId, pages, figures, illustrator, opening) : (getStory(storyId) as Story);
+}
 
-  const savedStory = getStory(storyId) as Story;
+type Illustrator = Pick<typeof imageProvider, 'drawOpening' | 'illustratePages'>;
 
-  // Mock mode (llmProvider === 'mock') uses the offline placeholder illustrator, so tests stay
-  // offline even though a real OPENAI_API_KEY may be present in the environment.
-  const illustrator =
-    config.llmProvider === 'mock' ? mockImageProvider : config.openaiApiKey ? imageProvider : null;
-  if (config.generateImages && wantsImages && illustrator) {
-    const imagesStart = Date.now();
-    pruneImageJobs();
-    imageJobs.set(storyId, { status: 'pending', images: [null, null, null], updatedAt: Date.now() });
-    savedStory.imagesPending = true;
+// null when pictures are off. Mock mode (llmProvider === 'mock') uses the offline placeholder
+// illustrator, so tests stay offline even though a real OPENAI_API_KEY may be present.
+function getIllustrator(): Illustrator | null {
+  if (!config.generateImages) return null;
+  if (config.llmProvider === 'mock') return mockImageProvider;
+  return config.openaiApiKey ? imageProvider : null;
+}
 
-    // saves a finished scene to disk; resolves to its URL, or null if there's no picture to keep
-    const persistScene = async (index: number, image: string | null): Promise<string | null> => {
-      if (!image) return null;
-      try {
-        await saveScene(storyId, index, image);
-        return sceneUrl(storyId, index);
-      } catch (err) {
-        log.error({ err, index }, 'saving story illustration failed');
-        return null;
-      }
-    };
+// Starts drawing the pages and returns the story as it stands now - the reader gets the text
+// and the pictures land later.
+function withIllustrations(
+  storyId: string,
+  pages: string[],
+  figures: StoryFigureEntry[],
+  illustrator: Illustrator,
+  opening: imageProvider.OpeningScene | null
+): Story {
+  const story = getStory(storyId) as Story;
+  pruneImageJobs();
+  const job: ImageJob = { status: 'pending', images: pages.map(() => null), updatedAt: Date.now() };
+  imageJobs.set(storyId, job);
 
-    // while the job is pending a null slot only means "not back yet"; once it is done, a null
-    // is a scene that couldn't be drawn (or saved) at all
-    const sceneSaves: Promise<string | null>[] = [];
-    const onScene = (index: number, image: string | null) => {
-      sceneSaves[index] = persistScene(index, image).then((url) => {
-        const job = imageJobs.get(storyId);
-        if (job && job.status !== 'done') {
-          job.images[index] = url;
+  // deliberately not awaited
+  // a rewritten story may open differently from the page that was drawn early
+  const usable = opening && pages[0].startsWith(opening.page) ? opening : null;
+  void renderPages(storyId, job, illustrator, pages, figures, usable);
+  return { ...story, images: [...job.images], imagesPending: true };
+}
+
+async function renderPages(
+  storyId: string,
+  job: ImageJob,
+  illustrator: Illustrator,
+  pages: string[],
+  figures: StoryFigureEntry[],
+  opening: imageProvider.OpeningScene | null
+): Promise<void> {
+  const log = logger.child({ storyId });
+  const start = Date.now();
+  // false once the story was regenerated: these pictures belong to a text that is gone
+  const isCurrent = () => imageJobs.get(storyId) === job;
+
+  // saves a finished page to disk; while the job is pending a null slot only means "not back
+  // yet"; once it is done, a null is a page that couldn't be drawn (or saved) at all
+  const saves: Promise<void>[] = [];
+  const onScene = (index: number, image: string | null) => {
+    if (!image || !isCurrent()) return;
+    saves.push(
+      saveScene(storyId, index, image)
+        .then(() => {
+          job.images[index] = sceneUrl(storyId, index);
           job.updatedAt = Date.now();
-        }
-        return url;
-      });
-    };
+        })
+        .catch((err) => log.error({ err, index }, 'saving story illustration failed'))
+    );
+  };
 
-    // deliberately not awaited - the reader gets the story now and the pictures land later
-    void illustrator
-      .generateStoryImages(storyText, describedFigures, onScene)
-      .then(async (images) => {
-        // individual scenes can come back null (safety-system blocks); the positions are kept
-        // so the ones that made it still land in the right places in the story
-        const urls = await Promise.all(images.map((image, i) => sceneSaves[i] ?? persistScene(i, image)));
+  try {
+    await illustrator.illustratePages({ pages, figures, opening, onScene });
+    await Promise.all(saves);
+    if (!isCurrent()) return;
 
-        // the history cover is the opening scene, or the first one that made it
-        const coverSource = urls.findIndex(Boolean);
-        let cover = false;
-        if (coverSource !== -1) {
-          try {
-            await saveCover(storyId, coverSource);
-            cover = true;
-          } catch (err) {
-            log.error({ err }, 'saving story cover failed');
-          }
-        }
-        // the row is updated only after every file is in place, so a listed image always exists
-        try {
-          setStoryImages(storyId, { scenes: urls.map(Boolean), cover });
-        } catch (err) {
-          // nothing will ever point at these files, so don't leave them on disk
-          log.error({ err }, 'recording story illustrations failed - removing their files');
-          await removeStoryImages(storyId).catch((rmErr) =>
-            log.error({ err: rmErr }, 'removing story illustrations failed')
-          );
-          imageJobs.set(storyId, { status: 'done', images: urls.map(() => null), updatedAt: Date.now() });
-          return;
-        }
-
-        const succeeded = urls.filter(Boolean).length;
-        imageJobs.set(storyId, { status: 'done', images: urls, updatedAt: Date.now() });
-        log.info(
-          { durationMs: Date.now() - imagesStart, count: succeeded, failed: urls.length - succeeded },
-          'story illustrations generated'
-        );
-      })
-      .catch((err) => {
-        imageJobs.set(storyId, { status: 'done', images: [], updatedAt: Date.now() });
-        log.error({ err, durationMs: Date.now() - imagesStart }, 'story image generation failed');
-      });
+    await recordImages(storyId, job);
+    log.info(
+      {
+        durationMs: Date.now() - start,
+        count: job.images.filter(Boolean).length,
+        requested: pages.length,
+      },
+      'story illustrations generated'
+    );
+  } catch (err) {
+    log.error({ err, durationMs: Date.now() - start }, 'story image generation failed');
+  } finally {
+    job.updatedAt = Date.now();
+    job.status = 'done';
   }
+}
 
-  log.info({ totalDurationMs: Date.now() - overallStart }, 'generating story: done');
-
-  return savedStory;
+// The row is updated only after every file is in place, so a listed image always exists.
+async function recordImages(storyId: string, job: ImageJob): Promise<void> {
+  // the history cover is the opening page, or the first one that made it
+  const coverSource = job.images.findIndex(Boolean);
+  let cover = false;
+  if (coverSource !== -1) {
+    try {
+      await saveCover(storyId, coverSource);
+      cover = true;
+    } catch (err) {
+      logger.error({ err, storyId }, 'saving story cover failed');
+    }
+  }
+  try {
+    setStoryImages(storyId, { scenes: job.images.map(Boolean), cover });
+  } catch (err) {
+    // nothing will ever point at these files, so don't leave them on disk
+    logger.error({ err, storyId }, 'recording story illustrations failed - removing their files');
+    job.images = job.images.map(() => null);
+    await removeStoryImages(storyId).catch((rmErr) =>
+      logger.error({ err: rmErr, storyId }, 'removing story illustrations failed')
+    );
+  }
 }
 
 export { REQUIRED_CATEGORIES };

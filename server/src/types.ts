@@ -17,10 +17,17 @@ export interface StoryFigureEntry {
   // storyteller and the illustrator what a figure actually looks like (notably "חדר הילדים",
   // which is a real room and should be drawn as that room rather than a generic bedroom)
   description?: string;
+  // English description of the figure's card art, for the illustrator only
+  look?: string;
 }
 
 export type StoryStatus = 'collecting' | 'generated';
 export type StoryLength = 'short' | 'medium' | 'long';
+
+// what the stories.book column records
+export interface StoryBook {
+  pages: string[];
+}
 
 export interface Story {
   id: string;
@@ -31,7 +38,10 @@ export interface Story {
   generatedAt: string | null;
   favorite: boolean;
   figures: StoryFigureEntry[];
-  // URLs of the persisted illustrations, in story order; null where a scene couldn't be drawn.
+  // the story as picture-book pages. Absent on stories written before books had pages
+  pages?: string[];
+  // URLs of the persisted illustrations - one per page, or opening/middle/ending on a story
+  // without pages; null where a scene couldn't be drawn.
   // Absent when the story has no illustrations (or they are still rendering - see imagesPending)
   images?: (string | null)[];
   // set on the generate response when illustrations are still rendering - the client then polls
@@ -67,5 +77,6 @@ export interface LLMPrompt {
 }
 
 export interface LLMProvider {
-  generateStory(prompt: LLMPrompt): Promise<string>;
+  // onText gets everything written so far, each time more of it arrives
+  generateStory(prompt: LLMPrompt, onText?: (soFar: string) => void): Promise<string>;
 }

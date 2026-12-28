@@ -13,6 +13,22 @@ interface FigureRow {
   description: string;
 }
 
+interface StarterFigure {
+  name: string;
+  category: Category;
+  description: string;
+  // English, for the illustrator only: how the figure looks on its card, so a story's pictures
+  // show the same character the reader picked
+  look?: string;
+  // the name this figure shipped with before it was redone - see refreshRedoneFigures
+  was?: string;
+}
+
+const starterDeck: Record<string, StarterFigure> = JSON.parse(fs.readFileSync(config.figuresPath, 'utf8'));
+const looks = new Map(
+  Object.entries(starterDeck).flatMap(([uid, f]) => (f.look ? [[normalizeUid(uid), f.look] as const] : []))
+);
+
 const countStmt = db.prepare('SELECT COUNT(*) as count FROM figures');
 const upsertStmt = db.prepare(`
   INSERT INTO figures (uid, name, category, description, created_at)
@@ -34,8 +50,6 @@ const markSeededStmt = db.prepare(
 // server that was seeded long ago. Anything already seeded is left alone, so a figure edited or
 // deleted through the UI is not resurrected or overwritten on the next restart.
 function seedNewFromStarterDeck(): void {
-  const raw = fs.readFileSync(config.figuresPath, 'utf8');
-  const parsed: Record<string, { name: string; category: Category; description: string }> = JSON.parse(raw);
   const seededAt = new Date().toISOString();
 
   // a db seeded before this table existed has the whole deck in `figures` and nothing recorded
@@ -43,7 +57,7 @@ function seedNewFromStarterDeck(): void {
   const backfill = countStmt.get() as { count: number };
   if (backfill.count > 0 && (seededCountStmt.get() as { count: number }).count === 0) {
     const markExisting = db.transaction(() => {
-      for (const uid of Object.keys(parsed)) {
+      for (const uid of Object.keys(starterDeck)) {
         const normalized = normalizeUid(uid);
         if (getStmt.get(normalized)) markSeededStmt.run({ uid: normalized, seededAt });
       }
@@ -53,7 +67,7 @@ function seedNewFromStarterDeck(): void {
 
   const added: string[] = [];
   const insertNew = db.transaction(() => {
-    for (const [uid, figure] of Object.entries(parsed)) {
+    for (const [uid, figure] of Object.entries(starterDeck)) {
       const normalized = normalizeUid(uid);
       if (wasSeededStmt.get(normalized)) continue;
       upsertStmt.run({
@@ -74,7 +88,26 @@ function seedNewFromStarterDeck(): void {
   }
 }
 
+const refreshStmt = db.prepare(
+  `UPDATE figures SET name = @name, description = @description
+   WHERE uid = @uid AND name = @was AND description != @description`
+);
+
+// Seeding never touches a figure a db already has, so a redone starter figure (new name and
+// personality) wouldn't reach an existing server. One that still carries its old name was never
+// edited by the owner and is brought up to date; anything they renamed or deleted is left alone.
+function refreshRedoneFigures(): void {
+  for (const [uid, { name, description, was }] of Object.entries(starterDeck)) {
+    if (was) refreshStmt.run({ uid: normalizeUid(uid), name, description, was });
+  }
+}
+
 seedNewFromStarterDeck();
+refreshRedoneFigures();
+
+export function figureLook(uid: string): string | undefined {
+  return looks.get(uid);
+}
 
 export function resolveFigure(rawUid: string): Figure | null {
   const uid = normalizeUid(rawUid);
