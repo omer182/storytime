@@ -29,10 +29,13 @@ const MOOD_EMOJI: Record<string, string> = {
   PLACEHOLDERMOOD09: '🧗',
 };
 
+// "?v=..." of this very script, so redrawn pictures aren't taken from the browser's old copies
+const RELEASE = new URL((document.currentScript as HTMLScriptElement).src).search;
+
 // .jpg first - the generated catalog art is stored as compressed jpg, so the common case
 // costs no wasted 404. .png stays as a fallback for hand-dropped files.
 function figureImageCandidates(uid: string): string[] {
-  return [`figure-images/${uid}.jpg`, `figure-images/${uid}.png`];
+  return [`figure-images/${uid}.jpg${RELEASE}`, `figure-images/${uid}.png${RELEASE}`];
 }
 
 const STATUS_LABELS: Record<string, string> = {

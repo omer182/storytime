@@ -404,6 +404,13 @@ button.large {
   max-width: 360px;
 }
 
+.home-actions button {
+  box-sizing: border-box;
+  width: 100%;
+  height: 60px;
+  margin: 0;
+}
+
 button.text-btn {
   border: none;
   background: none;

@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
 import express from 'express';
 import cors from 'cors';
@@ -9,6 +11,8 @@ import swaggerSpec from './swagger';
 import healthRoutes from './routes/health';
 import figureRoutes from './routes/figures';
 import storyRoutes from './routes/stories';
+
+
 
 const app = express();
 
@@ -35,6 +39,26 @@ app.use('/api', figureRoutes);
 app.use('/api', storyRoutes);
 
 // serve the frontend as static files so the whole app is one process/port
-app.use(express.static(path.join(__dirname, '..', '..', 'ui')));
+const UI_DIR = path.join(__dirname, '..', '..', 'ui');
+const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+
+// Cloudflare tells browsers to keep .js, .css and pictures for hours, so after a deploy a phone
+// could run the new page with the old code and styles. The page itself is never kept, and it asks
+// for each file by an address that changes with the release (app.ts passes it on to the pictures).
+function renderIndex(): string {
+  const files = ['styles.css', 'app.js'].filter((file) => fs.existsSync(path.join(UI_DIR, file)));
+  const hash = crypto.createHash('sha256').update(pkg.version as string);
+  files.forEach((file) => hash.update(fs.readFileSync(path.join(UI_DIR, file))));
+  const release = hash.digest('hex').slice(0, 10);
+  return fs
+    .readFileSync(path.join(UI_DIR, 'index.html'), 'utf8')
+    .replace('href="styles.css"', `href="styles.css?v=${release}"`)
+    .replace('src="app.js"', `src="app.js?v=${release}"`);
+}
+
+app.get(['/', '/index.html'], (_req, res) => {
+  res.set('Cache-Control', 'no-store').type('html').send(renderIndex());
+});
+app.use(express.static(UI_DIR, { index: false }));
 
 export default app;
