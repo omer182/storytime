@@ -1,6 +1,6 @@
 {
   "name": "storytime-server",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "private": true,
   "description": "Bedtime story generator backend - pick a cast, get a Hebrew story (and illustrations) from an LLM",
   "main": "dist/server.js",

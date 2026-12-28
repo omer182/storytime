@@ -9,7 +9,7 @@ const FILE = path.join(path.dirname(config.dbPath), 'openai-spend.json');
 
 interface Spend {
   usd: number; // since the file was created, never reset here
-  refusedAt: string | null; // set while OpenAI turns calls away for lack of credit
+  refusedAt: string | null; // set while OpenAI turns calls away: no credit, or the key's own spend limit
 }
 
 // USD per 1M tokens (developers.openai.com/api/docs/pricing)
@@ -70,7 +70,10 @@ export function recordSpend(model: string, usage: Usage | null | undefined): voi
   update((s) => ({ usd: s.usd + costOf(model, usage), refusedAt: null }));
 }
 
+// the account has no credit left, or this key reached the spend limit set on it
+const OUT_OF_MONEY = new Set(['insufficient_quota', 'api_key_spend_limit_exceeded']);
+
 export function recordFailure(err: unknown): void {
-  if ((err as { code?: string } | null)?.code !== 'insufficient_quota') return;
+  if (!OUT_OF_MONEY.has((err as { code?: string } | null)?.code ?? '')) return;
   update((s) => ({ ...s, refusedAt: s.refusedAt || new Date().toISOString() }));
 }

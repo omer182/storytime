@@ -23,4 +23,6 @@ test('spending adds up in a file, and running out of credit is marked until a ca
   assert.ok(saved().refusedAt);
   recordSpend('gpt-6-luna', { prompt_tokens: 10, completion_tokens: 10 });
   assert.equal(saved().refusedAt, null);
+  recordFailure({ code: 'api_key_spend_limit_exceeded' });
+  assert.ok(saved().refusedAt);
 });
