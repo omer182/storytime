@@ -90,7 +90,7 @@ function seedNewFromStarterDeck(): void {
 
 const refreshStmt = db.prepare(
   `UPDATE figures SET name = @name, description = @description
-   WHERE uid = @uid AND name = @was AND description != @description`
+   WHERE uid = @uid AND name = @was`
 );
 
 // Seeding never touches a figure a db already has, so a redone starter figure (new name and
