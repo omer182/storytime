@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import config from '../config';
 import logger from '../logger';
 import { modelLimits } from './openaiProvider';
+import { recordFailure, recordSpend } from './spend';
 import { StoryFigureEntry } from '../types';
 
 let client: OpenAI | null = null;
@@ -109,6 +110,8 @@ async function writeScenePrompts(
       { role: 'user', content: userContent },
     ],
   });
+
+  recordSpend(config.scenePromptModel, res.usage);
 
   const raw = res.choices[0]?.message?.content?.trim() || '';
   let parsed: { prompts?: Record<string, unknown>; visible?: Record<string, unknown>; fallback?: unknown };
@@ -256,6 +259,7 @@ async function requestImage(
   const res = images.length
     ? await getClient().images.edit({ ...shared, image: images, prompt })
     : await getClient().images.generate({ ...shared, prompt });
+  recordSpend(config.imageModel, res.usage);
   logger.debug({ cards: cards.length, usage: res.usage }, 'picture tokens');
 
   const b64 = res.data?.[0]?.b64_json;
@@ -282,6 +286,7 @@ async function debrandPrompt(prompt: string): Promise<string> {
       { role: 'user', content: prompt },
     ],
   });
+  recordSpend(config.scenePromptModel, res.usage);
   const rewritten = res.choices[0]?.message?.content?.trim();
   if (!rewritten) {
     throw new Error('de-branding rewrite returned nothing');
@@ -326,6 +331,7 @@ async function generateImage(
       );
       return image;
     } catch (err) {
+      recordFailure(err);
       const blocked = isModerationBlocked(err);
       const lastAttempt = attempt === attempts.length - 1;
       if (blocked && !lastAttempt) {

@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import config from '../config';
 import logger from '../logger';
 import { LLMPrompt } from '../types';
+import { recordFailure, recordSpend } from './spend';
 
 let client: OpenAI | null = null;
 
@@ -54,12 +55,14 @@ export async function generateStory(
       }
       if (chunk.usage) usage = chunk.usage;
     }
+    recordSpend(config.llmModel, usage);
     logger.debug(
       { model: config.llmModel, durationMs: Date.now() - start, usage },
       'openai chat.completions.create succeeded'
     );
     return text.trim();
   } catch (err) {
+    recordFailure(err);
     logger.error(
       { err, model: config.llmModel, durationMs: Date.now() - start },
       'openai chat.completions.create failed'
