@@ -18,6 +18,7 @@ export interface Config {
   mockImageFailScenes: number[];
   figuresPath: string;
   referencePhotosPath: string;
+  figureCardsPath: string;
   logLevel: string;
   logPretty: boolean;
 }
@@ -72,6 +73,8 @@ const config: Config = {
   referencePhotosPath: process.env.REFERENCE_PHOTOS_PATH
     ? path.resolve(process.env.REFERENCE_PHOTOS_PATH)
     : path.join(__dirname, '..', 'data', 'reference-photos'),
+  // the pictures the children pick from; every page is drawn from the cards of who is on it
+  figureCardsPath: path.join(__dirname, '..', '..', 'ui', 'figure-images'),
   // 'silent' in tests by default (LLM_PROVIDER=mock) keeps test output clean without an extra env var
   logLevel: process.env.LOG_LEVEL || (process.env.LLM_PROVIDER === 'mock' ? 'silent' : 'info'),
   logPretty: (process.env.LOG_PRETTY ?? 'true') === 'true',

@@ -127,6 +127,10 @@ In Portainer, this all lands in the container's stdout, so **Containers → stor
 
 Consistency isn't perfect - each image call is independent, so minor drift (e.g. a character's color) can happen between pages despite the repeated description.
 
+### Drawing from the cards
+
+Every page is drawn with the cards (`ui/figure-images/`) of the figures seen on it as reference images, so a character looks the same in the story as on the card the child picked. Only starter figures with a `look` in `figures.json` are used this way. The cards go up at 320px: input pictures are billed by size, about a cent per page for three.
+
 ### Reference photos (illustrating a real place)
 
 A location figure can have a real photograph of itself in `server/data/reference-photos/`, named after its **normalized uid** (no dashes) - e.g. `PLACEHOLDERLOC10.jpg` for חדר הילדים. `.jpg`, `.jpeg`, `.png` and `.webp` are accepted.

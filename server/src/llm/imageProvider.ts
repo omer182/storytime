@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import OpenAI, { toFile } from 'openai';
+import sharp from 'sharp';
 import config from '../config';
 import logger from '../logger';
 import { modelLimits } from './openaiProvider';
@@ -32,10 +33,11 @@ const GENERIC_FALLBACK_PROMPT =
 const SCENE_SYSTEM_PROMPT = `You are the art director of a children's picture book. You get the story (in Hebrew) split into numbered pages and the cast it was built from, and you write one image-generation prompt per requested page.
 
 Answer with a JSON object only:
-{"cast": "...", "prompts": {"<page number>": "...", ...}, "fallback": "..."}
+{"cast": "...", "prompts": {"<page number>": "...", ...}, "visible": {"<page number>": [<cast numbers>], ...}, "fallback": "..."}
 
 - "cast": one English sentence per character in the story, fixing exactly how it looks: species, size, colors, notable features, outfit.
 - "prompts": exactly one prompt for each requested page number, showing the one moment on that page that is most fun to look at.
+- "visible": for each requested page, the numbers of the cast entries that can be seen in its picture (characters, objects and the place).
 - "fallback": used only if a page can't be drawn: a wide establishing view of the story's main setting with NO characters in it - no people, no animals, no creatures, only the empty scenery.
 
 Rules, all mandatory:
@@ -45,7 +47,8 @@ Rules, all mandatory:
 - Never name a real-world franchise character (superhero, comic-book, video-game or animation-studio characters) and never describe one recognizably. When the cast contains one, depict an ORIGINAL character in the same role instead: keep the archetype (a mighty green-skinned giant, a brave masked night-hero, a small woodland fawn) but change the signature look - different costume colors, different garments, no trademark emblem, mask shape, or silhouette. A reader must not be able to name the original character.
 - A cast entry may come with a description after the colon. Where it does, it is authoritative for how that character or place actually looks: carry its concrete details into every prompt that shows it. A described place is a real, specific place - draw that room or that landscape with its own furniture, colors and light, never a generic stand-in.
 - An entry with a LOOK is drawn exactly like that LOOK, in those words - it is already an original design, so change nothing.
-- Absolutely no text, letters, words, numbers, speech bubbles, signs, or writing of any kind anywhere in the image.
+- Absolutely no text, letters, words, numbers, signs, or writing of any kind anywhere in the image.
+- This is a painted picture book, not a comic: no speech or thought bubbles, no motion lines, no symbols floating above heads. When someone talks, show it with an open mouth, a gesture and a look, and never mention what is said.
 - Each prompt must end with exactly this style instruction, verbatim: "${ART_STYLE}"`;
 
 // the first page, drawn while the rest of the story is still being written
@@ -64,9 +67,15 @@ export interface IllustrationRequest {
   onScene: (index: number, image: string | null) => void;
 }
 
+interface Scene {
+  prompt: string;
+  // the figures seen in the picture, whose cards it is drawn from
+  visible: StoryFigureEntry[];
+}
+
 interface ScenePrompts {
   // one per requested page; a page the writer skipped is null and gets the fallback view
-  scenes: (string | null)[];
+  scenes: (Scene | null)[];
   // characters-free view of the setting, in English like the rest - the last rung of generateImage
   fallback: string;
 }
@@ -80,7 +89,7 @@ async function writeScenePrompts(
   earlier: Map<number, string> = new Map()
 ): Promise<ScenePrompts> {
   const castLines = figures
-    .map((f) => `- ${f.name} (${f.category})${f.description ? `: ${f.description}` : ''}${f.look ? ` LOOK: ${f.look}` : ''}`)
+    .map((f, i) => `${i + 1}. ${f.name} (${f.category})${f.description ? `: ${f.description}` : ''}${f.look ? ` LOOK: ${f.look}` : ''}`)
     .join('\n');
   const story = pages.map((text, i) => `[page ${i + 1}]\n${text}`).join('\n\n');
   const drawn = [...earlier].map(([i, prompt]) => `[page ${i + 1}] ${prompt}`).join('\n');
@@ -102,7 +111,7 @@ async function writeScenePrompts(
   });
 
   const raw = res.choices[0]?.message?.content?.trim() || '';
-  let parsed: { prompts?: Record<string, unknown>; fallback?: unknown };
+  let parsed: { prompts?: Record<string, unknown>; visible?: Record<string, unknown>; fallback?: unknown };
   try {
     parsed = JSON.parse(raw);
   } catch {
@@ -110,7 +119,13 @@ async function writeScenePrompts(
     throw new Error('scene prompt writer returned invalid JSON');
   }
   const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
-  const scenes = pageIndexes.map((i) => text(parsed.prompts?.[String(i + 1)]));
+  const scenes = pageIndexes.map((i): Scene | null => {
+    const prompt = text(parsed.prompts?.[String(i + 1)]);
+    if (!prompt) return null;
+    const numbers = parsed.visible?.[String(i + 1)];
+    const visible = Array.isArray(numbers) ? figures.filter((_, n) => numbers.map(Number).includes(n + 1)) : figures;
+    return { prompt, visible };
+  });
   if (!scenes.some(Boolean)) throw new Error('scene prompt writer returned no prompts');
   logger.debug({ scenes, durationMs: Date.now() - start }, 'scene prompts written');
   return {
@@ -167,7 +182,7 @@ export function findReferencePhoto(figures: StoryFigureEntry[]): string | null {
 // repainted, so the instruction is explicit about which parts are fixed and which are not.
 function buildEditPrompt(prompt: string): string {
   return (
-    'Repaint this photograph of a real room as a hand-illustrated scene from a children\'s ' +
+    'Repaint the photograph (image 1) of a real room as a hand-illustrated scene from a children\'s ' +
     'picture book. Keep the room itself recognizable: the same layout, the same furniture in ' +
     'the same places, the same proportions, window and light direction. Do not photograph it - ' +
     'redraw every surface in the illustration style, warm and storybook-magical. Then set this ' +
@@ -175,7 +190,50 @@ function buildEditPrompt(prompt: string): string {
   );
 }
 
-async function requestImage(prompt: string, referencePhoto: string | null): Promise<string> {
+// Said with every picture, whatever its scene prompt says
+const NOT_A_COMIC =
+  ' A wordless painted picture-book page, not a comic: no speech bubbles, no thought bubbles, no ' +
+  'text, no motion lines, no symbols or marks floating above or around heads.';
+
+// The card the children picked a figure by. Moods have none, and neither do the owner's own figures.
+function findCard(figure: StoryFigureEntry): string | null {
+  if (!figure.look) return null; // cards without a look are older art, not made to be drawn from
+  const card = path.join(config.figureCardsPath, `${figure.uid}.jpg`);
+  return fs.existsSync(card) ? card : null;
+}
+
+// Words alone let a character drift from its card, so the cards go along with the prompt
+function buildCardPrompt(prompt: string, cards: StoryFigureEntry[], firstImage: number): string {
+  if (cards.length === 0) return prompt;
+  const list = cards.map((f, i) => `Image ${firstImage + i} is the ${f.category}: ${f.look}.`).join(' ');
+  return (
+    `Reference cards: ${list} Draw each of them exactly as on its card: the same face, body shape, ` +
+    'proportions, colors, markings, clothes and accessories, so a child recognizes it at once. Only ' +
+    'the pose, expression and camera change. Take nothing else from the cards: not their dark starry ' +
+    'background and not their centered pose. Show each one once. ' +
+    `Paint this new scene: ${prompt}`
+  );
+}
+
+// Input pictures are billed by size, and a card this small still pins down the whole look
+const CARD_SIZE = 320;
+
+async function uploadCard(file: string) {
+  const small = await sharp(file).resize(CARD_SIZE, CARD_SIZE).jpeg({ quality: 90 }).toBuffer();
+  return toFile(small, path.basename(file), { type: 'image/jpeg' });
+}
+
+function uploadPhoto(file: string) {
+  return toFile(fs.createReadStream(file), path.basename(file), {
+    type: PHOTO_MIMETYPES[path.extname(file).toLowerCase()],
+  });
+}
+
+async function requestImage(
+  scenePrompt: string,
+  visible: StoryFigureEntry[],
+  referencePhoto: string | null
+): Promise<string> {
   const shared = {
     model: config.imageModel,
     // 1024x1024 is the smallest the gpt-image models offer (256/512 are dall-e-2 only)
@@ -186,16 +244,19 @@ async function requestImage(prompt: string, referencePhoto: string | null): Prom
     n: 1,
   };
 
+  const cards = visible.filter((f) => findCard(f));
+  const withCards = buildCardPrompt(scenePrompt, cards, referencePhoto ? 2 : 1) + NOT_A_COMIC;
+  const prompt = referencePhoto ? buildEditPrompt(withCards) : withCards;
+
   // a fresh upload per call: these are retried, and a consumed stream cannot be replayed
-  const res = referencePhoto
-    ? await getClient().images.edit({
-        ...shared,
-        image: await toFile(fs.createReadStream(referencePhoto), path.basename(referencePhoto), {
-          type: PHOTO_MIMETYPES[path.extname(referencePhoto).toLowerCase()],
-        }),
-        prompt: buildEditPrompt(prompt),
-      })
+  const images = await Promise.all([
+    ...(referencePhoto ? [uploadPhoto(referencePhoto)] : []),
+    ...cards.map((f) => uploadCard(findCard(f)!)),
+  ]);
+  const res = images.length
+    ? await getClient().images.edit({ ...shared, image: images, prompt })
     : await getClient().images.generate({ ...shared, prompt });
+  logger.debug({ cards: cards.length, usage: res.usage }, 'picture tokens');
 
   const b64 = res.data?.[0]?.b64_json;
   if (!b64) {
@@ -232,7 +293,7 @@ async function debrandPrompt(prompt: string): Promise<string> {
 // `fallbackPrompt` is the last resort - an empty establishing shot of the setting with no
 // characters in it at all, which leaves the safety system nothing to object to.
 async function generateImage(
-  prompt: string,
+  scene: Scene,
   index: number,
   fallbackPrompt: string,
   referencePhoto: string | null
@@ -241,17 +302,18 @@ async function generateImage(
   // Each rung is tried only if the one before it was blocked: the same prompt again (the output
   // check is non-deterministic), then a wholesomeness nudge, then an LLM rewrite that strips out
   // the borrowed characters, then the characters-free setting shot.
+  const { prompt, visible } = scene;
   const attempts: (() => Promise<string>)[] = [
-    () => Promise.resolve(prompt),
-    () => Promise.resolve(prompt),
-    () => Promise.resolve(prompt + SAFETY_CLAUSE),
-    () => debrandPrompt(prompt),
-    () => Promise.resolve(fallbackPrompt),
+    async () => requestImage(prompt, visible, referencePhoto),
+    async () => requestImage(prompt, visible, referencePhoto),
+    async () => requestImage(prompt + SAFETY_CLAUSE, visible, referencePhoto),
+    async () => requestImage(await debrandPrompt(prompt), [], referencePhoto),
+    async () => requestImage(fallbackPrompt, [], referencePhoto),
   ];
 
   for (let attempt = 0; attempt < attempts.length; attempt++) {
     try {
-      const image = await requestImage(await attempts[attempt](), referencePhoto);
+      const image = await attempts[attempt]();
       logger.debug(
         {
           index,
@@ -297,7 +359,7 @@ export function drawOpening(page: string, figures: StoryFigureEntry[]): OpeningS
   });
   return {
     page,
-    prompt: written.then((result) => result?.scenes[0] ?? null),
+    prompt: written.then((result) => result?.scenes[0]?.prompt ?? null),
     image: written.then((result) =>
       result ? generateImage(result.scenes[0]!, 0, result.fallback, findReferencePhoto(figures)) : null
     ),
@@ -343,10 +405,10 @@ export async function illustratePages(request: IllustrationRequest): Promise<voi
     try {
       const { scenes, fallback } = await writeScenePrompts(pages, batch, figures, prompts);
       batch.forEach((index, i) => {
-        const prompt = scenes[i];
-        if (prompt) prompts.set(index, prompt);
+        const scene = scenes[i] || { prompt: fallback, visible: [] };
+        if (scenes[i]) prompts.set(index, scene.prompt);
         drawing.push(
-          draw(async () => onScene(index, await generateImage(prompt || fallback, index, fallback, referencePhoto)))
+          draw(async () => onScene(index, await generateImage(scene, index, fallback, referencePhoto)))
         );
       });
     } catch (err) {
