@@ -4,6 +4,7 @@ import config from '../config';
 import logger from '../logger';
 import * as figureService from './figureService';
 import { getProvider } from '../llm';
+import { pickTale } from '../data/tales';
 import { buildPrompt } from '../llm/promptBuilder';
 import { ParsedStory, parseFirstPage, parseStory } from '../llm/storyParser';
 import * as imageProvider from '../llm/imageProvider';
@@ -32,6 +33,10 @@ import {
 
 const REQUIRED_CATEGORIES: Category[] = ['character', 'location', 'mood'];
 const RECENT_HISTORY_LIMIT = 3;
+// a fable comes back only after this many other stories
+const TALE_REST = 15;
+// the share of stories a narrator tells, with hardly any talking
+const TOLD_SHARE = 0.65;
 
 // Illustrations take 10-50s while the story text itself is ready in about 10, so generate no
 // longer waits for them: it returns the text and leaves the pictures running here, to be picked
@@ -99,6 +104,10 @@ const setGeneratedStmt = db.prepare(
 );
 const recentGeneratedStmt = db.prepare(
   "SELECT title, story_text FROM stories WHERE id != ? AND status = 'generated' ORDER BY generated_at DESC LIMIT ?"
+);
+
+const recentBooksStmt = db.prepare(
+  "SELECT book FROM stories WHERE id != ? AND status = 'generated' ORDER BY generated_at DESC LIMIT ?"
 );
 
 function parseBook(raw: string | null): StoryBook | null {
@@ -307,12 +316,17 @@ export async function generateStory(
     const page = parseFirstPage(soFar);
     if (page) opening = illustrator.drawOpening(page, figures);
   };
-  const { title, pages } = await writeStory(buildPrompt(figures, { recent, length }), onText);
-  const book: StoryBook = { pages };
+  const told = (recentBooksStmt.all(storyId, TALE_REST) as { book: string | null }[]).flatMap(
+    ({ book }) => parseBook(book)?.tale ?? []
+  );
+  const tale = pickTale(figures.filter((f) => f.category === 'mood').map((f) => f.uid), told);
+  const telling = Math.random() < TOLD_SHARE ? 'told' : 'mixed';
+  const { title, pages } = await writeStory(buildPrompt(figures, tale, { recent, length, telling }), onText);
+  const book: StoryBook = { pages, tale: tale.id };
 
   setGeneratedStmt.run(pagesToText(pages), title, new Date().toISOString(), JSON.stringify(book), storyId);
   imageJobs.delete(storyId); // a render of the previous text no longer belongs to this story
-  log.info({ durationMs: Date.now() - start, pages: pages.length, title }, 'story text generated');
+  log.info({ durationMs: Date.now() - start, pages: pages.length, title, tale: tale.id, telling }, 'story text generated');
 
   return illustrator ? withIllustrations(storyId, pages, figures, illustrator, opening) : (getStory(storyId) as Story);
 }

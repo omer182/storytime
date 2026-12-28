@@ -27,6 +27,7 @@ export type StoryLength = 'short' | 'medium' | 'long';
 // what the stories.book column records
 export interface StoryBook {
   pages: string[];
+  tale?: string; // the fable it was built on (see data/tales.ts)
 }
 
 export interface Story {
